@@ -5649,6 +5649,7 @@ static int player_in_hypnosis_cover(void);
 static int boss3_flash_hits_player(const Enemy *e);
 static int enemy_uses_world_capture(int id);
 static float enemy_foot_offset(const Enemy *e);
+static float fake_udonge_walkway_top(float x, float feet);
 static void capture_begin_ground(Enemy *e);
 static void capture_settle_ground(Enemy *e, float dt);
 
@@ -5834,6 +5835,17 @@ static float fake_h_last_w = FAKE_H_W;
 static float fake_h_last_h = FAKE_H_H;
 static int fake_h_have_frame;
 
+/* The fake clone may only start its capture from the player walkway.  A
+ * raised backdrop ledge is not the walkway, and neither body may be in the
+ * air when the scene starts. */
+static int fake_udonge_on_walkway(const Enemy *e)
+{
+    if (!e || !e->on_ground) return 0;
+    float feet = e->y - enemy_foot_offset(e);
+    float floor = fake_udonge_walkway_top(e->x, feet);
+    return floor > -10000.0f && fabsf(feet - floor) <= 0.06f;
+}
+
 static void start_fake_h(int ei, int saimin_ctx)
 {
     if (G.h_active || G.state != ST_PLAY) return;
@@ -5846,6 +5858,10 @@ static void start_fake_h(int ei, int saimin_ctx)
     if (G.saimin_t <= 0 && (G.invuln > 0 || G.damage_t > 0)) return;
     Enemy *e = &G.enemies[ei];
     if (e->dead || e->hp <= 0 || !e->active || e->id != 13) return;
+    /* Do not start the hypnosis capture while either body is in the air or
+     * the clone is on a raised ledge.  Let the clone fall to the player
+     * walkway first; the next grounded contact can start the same capture. */
+    if (!G.on_ground || !fake_udonge_on_walkway(e)) return;
 
     int mode;
     if (saimin_ctx) {
@@ -6825,22 +6841,6 @@ static float player_support_top_at_foot(float x, float feet,
                               feet, max_lift, max_drop);
 }
 
-/* PC support is the 0.010-wide GroundCol under the centre.  The Vita body is
- * an AABB, so a falling body can catch the side of a ledge while that narrow
- * point is over air.  This body-width query is used only as a fallback when
- * the point query finds no floor: it lands her on the ledge she is already
- * touching, instead of leaving her in PS_JUMP until she jumps free. */
-static float player_body_floor_top(float feet, float max_lift, float max_drop)
-{
-    return player_support_top(G.px - PL_HW, G.px + PL_HW, feet,
-                              max_lift, max_drop);
-}
-
-/* Stage 3's authored hand-block ledges are taller than a knee: the pictured
- * trench exits over a 0.92 block and the block faces reach about 1.22.  Keep
- * the walk and ledge-catch limits together so they cannot drift apart. */
-#define STAGE3_LEDGE_STEP 1.25f
-
 /* Capture pair grounding (owner-requested; deliberately deviates from PC
  * FuckStart, which copies the captor's FuckingCameraPostion every frame with
  * no floor test).
@@ -6865,6 +6865,8 @@ static float player_body_floor_top(float feet, float max_lift, float max_drop)
  * walkway -12.892, raw -13.660); the player falls onto the lip, not the cave
  * floor.  The foreground may lift the feet by the capture tolerance, exactly
  * like the player's own step-up support. */
+static float fake_udonge_walkway_top(float x, float feet);
+
 static float capture_floor_at(float x, float feet)
 {
     float x0 = x - PL_HW, x1 = x + PL_HW;
@@ -6879,11 +6881,20 @@ static float capture_floor_at(float x, float feet)
     return floor;
 }
 
+static float capture_floor_for(const Enemy *e, float x, float feet)
+{
+    /* Stage 3's fake Udonge pop points sit above raised backdrop ledges.
+     * Use the same foreground walkway query as the clone's own landing so a
+     * hypnosis grab settles on the player walkway, not on the raised art. */
+    return (e->id == 13) ? fake_udonge_walkway_top(x, feet)
+                         : capture_floor_at(x, feet);
+}
+
 static float capture_ground_root_y(const Enemy *e)
 {
     if (!G.loaded) return -100000.0f;
     float feet = G.py - PL_HH;
-    float floor = capture_floor_at(G.px, feet);
+    float floor = capture_floor_for(e, G.px, feet);
     if (floor <= -10000.0f) {
         /* The player can straddle a one-column collider seam.  Probe the
          * nearby walkable columns (same fallback ground_static_enemies uses)
@@ -6892,7 +6903,7 @@ static float capture_ground_root_y(const Enemy *e)
         static const float dxs[] = {-1.2f, -0.8f, -0.4f, 0.4f, 0.8f, 1.2f};
         float best_d = 1e9f;
         for (int k = 0; k < 6; k++) {
-            float fl = capture_floor_at(G.px + dxs[k], feet);
+            float fl = capture_floor_for(e, G.px + dxs[k], feet);
             float d = fabsf(fl - feet);
             if (fl > -10000.0f && d < best_d) { best_d = d; floor = fl; }
         }
@@ -7095,6 +7106,26 @@ static int player_move_body_blocked(float x, float feet, int running)
     return 0;
 }
 
+/* Rigidbody2D resolves a body that overlaps a wall by pushing it out along
+ * the nearest free side.  The port's axis-separated move can leave the player
+ * embedded in a ledge face after a fall, where both horizontal directions are
+ * blocked.  Push her to the nearest free side before the next move. */
+static void player_depenetrate_x(void)
+{
+    float feet = G.py - PL_HH;
+    if (!player_move_body_blocked(G.px, feet, 0)) return;
+    for (float off = 0.02f; off <= PL_HW * 2.0f + 0.02f; off += 0.02f) {
+        if (!player_move_body_blocked(G.px - off, feet, 0)) {
+            G.px -= off;
+            return;
+        }
+        if (!player_move_body_blocked(G.px + off, feet, 0)) {
+            G.px += off;
+            return;
+        }
+    }
+}
+
 static void player_move(float dx, float dy)
 {
     int running = (G.pstate == PS_RUN && G.on_ground &&
@@ -7121,46 +7152,10 @@ static void player_move(float dx, float dy)
     float nx = G.px + dx;
     if (!player_move_body_blocked(nx, G.py - PL_HH, running)) {
         G.px = nx;
-    } else if (G.on_ground) {
-        float max_step = (G.stage_index == 1) ? 0.60f :
-                         (G.stage_index == 2) ? STAGE3_LEDGE_STEP : 0.45f;
-        /* Use the authored block limit for all Stage 3 grounded movement, not
-         * only running, so walking into those faces cannot catch her. */
-        float max_rise = (G.stage_index == 1) ? 0.55f :
-                         (G.stage_index == 2) ? STAGE3_LEDGE_STEP : 0.24f;
-        for (float s = 0.02f; s <= max_step; s += 0.02f) {
-            if (!player_move_body_blocked(nx, G.py - PL_HH + s, running)) {
-                /* Only climb a surface that is actually under the new
-                 * position.  The old loop moved her up by the clearance
-                 * amount without checking what was there, so a steep stair
-                 * could lift her 0.3-0.4 in one frame and then let the floor
-                 * stick move her again.  Stage 2's v5 walkway can sit up to
-                 * ~0.47 below the authored step at x68; that is a walk-over,
-                 * not a jump.  Stage 3's authored lips reach ~0.4, so it
-                 * uses the same 0.45 limit; other stages keep the old
-                 * knee-height limit. */
-                /* A lip can sit under the body edge while the centre is
-                 * still over the lower floor.  While running, query the
-                 * whole body span at the raised body bottom so the step-up
-                 * finds that lip instead of leaving her straddling it. */
-                float target = running
-                    ? player_support_top(nx - PL_HW, nx + PL_HW,
-                                         G.py - PL_HH + s + PL_RUN_BODY_BOTTOM,
-                                         PL_RUN_BODY_BOTTOM, 0.12f)
-                    : player_support_top_at_foot(nx, G.py - PL_HH + s,
-                                                 0.02f, 0.12f);
-                float rise = target - (G.py - PL_HH);
-                if (target > -10000.0f && rise >= -0.02f && rise <= max_rise) {
-                    G.px = nx;
-                    G.py = target + PL_HH;
-                    G.pvy = 0.0f;
-                    G.on_ground = 1;
-                    kept_floor = 1;
-                }
-                break;
-            }
-        }
     }
+    /* PC has no step-up: State_Pl_Move only sets Rigidbody2D velocity, and
+     * the body collider resolves the wall.  The old port-only step-up lifted
+     * her up a ledge face and held her there. */
     /* While already supported, follow the surface under the new feet.
      * This is what makes ramps and one-way platforms walkable instead of
      * flickering between grounded and falling.  player_support_top uses the
@@ -7201,10 +7196,14 @@ static void player_move(float dx, float dy)
             }
         }
     }
-    /* vertical */
+    /* vertical.  Downward movement uses the narrow foot span so a wall or
+     * ledge beside the falling body cannot stop the fall and leave her hanging
+     * on its face.  Upward movement keeps the full body so a ceiling still
+     * blocks the jump. */
     float ny = G.py + dy;
-    int solid_hit = pack_aabb_solid(&G.stage, G.px - PL_HW, ny - PL_HH,
-                                    G.px + PL_HW, ny + PL_HH);
+    float vhw = (dy < 0.0f) ? PL_FOOT_HW : PL_HW;
+    int solid_hit = pack_aabb_solid(&G.stage, G.px - vhw, ny - PL_HH,
+                                    G.px + vhw, ny + PL_HH);
     float ow_top = -100000.0f;
     int ow_land = 0;
     if (dy < 0.0f && G.drop_t <= 0.0f) {
@@ -7213,10 +7212,10 @@ static void player_move(float dx, float dy)
                                    G.py - PL_HH, ny - PL_HH, &ow_top);
     }
     if (!solid_hit && !ow_land &&
-        !PROP_SOLID(G.px - PL_HW, ny - PL_HH, G.px + PL_HW, ny + PL_HH) &&
-        !WEB_SOLID(G.px - PL_HW, ny - PL_HH, G.px + PL_HW, ny + PL_HH) &&
-        !enemy7_player_wall_solid(G.px - PL_HW, ny - PL_HH,
-                                  G.px + PL_HW, ny + PL_HH)) {
+        !PROP_SOLID(G.px - vhw, ny - PL_HH, G.px + vhw, ny + PL_HH) &&
+        !WEB_SOLID(G.px - vhw, ny - PL_HH, G.px + vhw, ny + PL_HH) &&
+        !enemy7_player_wall_solid(G.px - vhw, ny - PL_HH,
+                                  G.px + vhw, ny + PL_HH)) {
         if (!(kept_floor && dy <= 0.0f)) {
             G.py = ny;
             if (dy < 0) G.on_ground = 0;
@@ -7383,6 +7382,16 @@ static float enemy_floor_top_at(const Enemy *e, float x, float feet,
 {
     float hw = enemy_floor_half_width(e, e->w * 0.5f);
     return player_floor_top(x - hw, x + hw, feet, max_lift, max_drop);
+}
+
+/* Falling enemies use the same narrow foot span as the player, so a ledge or
+ * wall beside the body cannot hold them in the air. */
+static float enemy_floor_top_at_foot(const Enemy *e, float x, float feet,
+                                     float max_lift, float max_drop)
+{
+    (void)e;
+    return player_floor_top(x - PL_FOOT_HW, x + PL_FOOT_HW,
+                            feet, max_lift, max_drop);
 }
 
 /* Stage 3 lowers only the foreground player walkway.  An enemy is on that
@@ -7599,7 +7608,7 @@ static void enemy_gravity_g(Enemy *e, float dt, float gravity)
     float foot_off = enemy_uses_walkway_floor(e->id) ? enemy_foot_offset(e) : hh;
     float feet = e->y - foot_off;
     float top = (e->vy <= 0.0f) ?
-        enemy_floor_top_at(e, e->x, feet, 0.04f, 0.55f) :
+        enemy_floor_top_at_foot(e, e->x, feet, 0.04f, 0.55f) :
         -100000.0f;
     if (top > -10000.0f) {
         /* Put the body back on the surface instead of stopping it inside the
@@ -7620,8 +7629,9 @@ static void enemy_gravity_g(Enemy *e, float dt, float gravity)
         e->on_ground = 0;
         return;
     }
-    if (pack_aabb_solid(&G.stage, e->x - hw, ny + body_dy - hh,
-                        e->x + hw, ny + body_dy + hh)) {
+    float fall_hw = (e->vy <= 0.0f) ? PL_FOOT_HW : hw;
+    if (pack_aabb_solid(&G.stage, e->x - fall_hw, ny + body_dy - hh,
+                        e->x + fall_hw, ny + body_dy + hh)) {
         e->vy = 0;
         e->on_ground = 1;
     } else {
@@ -7661,7 +7671,7 @@ static void enemy_gravity_walkway(Enemy *e, float dt)
          * keeps a jump or knockback returning to the same surface. */
         top = fake_udonge_walkway_top(e->x, feet);
     } else {
-        top = enemy_floor_top_at(e, e->x, feet, 0.04f, 12.0f);
+        top = enemy_floor_top_at_foot(e, e->x, feet, 0.04f, 12.0f);
     }
     if (e->id == 13 && e->on_ground && top > -10000.0f) {
         /* Match the player's continuous slope follow.  A dashing clone moves
@@ -8924,6 +8934,7 @@ static void update_player_physics(float dt)
     float dx = G.pvx * dt, dy = G.pvy * dt;
     int steps = (int)(fmaxf(fabsf(dx), fabsf(dy)) / 0.035f) + 1;
     for (int i = 0; i < steps; i++) player_move(dx / steps, dy / steps);
+    player_depenetrate_x();
     /* player_move already sub-steps every 0.035 units, so a normal fall can
      * never tunnel.  Only close the sub-cell gap here; the old 0.40 snap-down
      * teleported a jump onto any ledge inside that radius. */
@@ -8977,33 +8988,8 @@ static void update_player_physics(float dt)
      * below the feet; a real fall deeper than 6 cm still continues. */
     if (!G.on_ground && G.pvy <= 0.0f && G.drop_t <= 0.0f)
         settle_player_on_floor(0.06f, 0.02f);
-    /* Ledge catch fallback: if the narrow centre point is over air but the
-     * body is touching a ledge, use that ledge as support.  This is one
-     * global rule for every stage; it does not change the point support used
-     * on slopes or normal landings.  Use the same authored step-up limit as
-     * the grounded path.  Stage 3's hand-block ledges reach about 1.22, so
-     * the old 0.24 catch left those ledges holding the fall pose until a
-     * jump. */
-    if (G.pstate != PS_DAMAGE && !G.on_ground && G.pvy <= 0.0f &&
-        G.drop_t <= 0.0f) {
-        float feet = G.py - PL_HH;
-        float step_up = (G.stage_index == 2) ? STAGE3_LEDGE_STEP : 0.24f;
-        float body_top = player_body_floor_top(feet, step_up, 0.06f);
-        if (body_top > -10000.0f && body_top <= feet + step_up) {
-            /* Stage 3's tall blocks make a dropoff look like a ledge to the
-             * body-width fallback.  If the centre has a lower floor below,
-             * let gravity reach it instead of snapping back to the lip. */
-            float below = (G.stage_index == 2)
-                ? player_support_top_at_foot(G.px, feet, 0.01f, 3.0f)
-                : -10000.0f;
-            if (G.stage_index != 2 || below <= -10000.0f ||
-                below >= body_top - 0.02f) {
-                G.py = body_top + PL_HH;
-                G.pvy = 0.0f;
-                G.on_ground = 1;
-            }
-        }
-    }
+    /* PC has no body-width ledge catch.  GroundHitColView uses three rays
+     * 0.01 apart, and Rigidbody2D lets the body fall past a ledge face. */
     if (G.on_ground) {
         G.jumps = 0;
         G.pvy = 0;
@@ -15280,15 +15266,7 @@ static void draw_stage_pass_ex(int foreground, unsigned char alpha_scale,
         for (int j = i; j > 0; j--) {
             Quad *a = &G.stage.quads[order[j - 1]];
             Quad *b = &G.stage.quads[order[j]];
-            /* level8's hand wall is a background card that must cover the
-             * large Tatie silhouette baked into boss3_room_3.  The pack
-             * stores the two cards in the opposite order, which left the
-             * silhouette fully visible; the reference video shows only the
-             * small slice of it left of the hand.  Keep both below the
-             * player but draw the hand last in the background pass. */
-            int ka = (G.stage_index == 5 && a->w > 20.0f) ? 9999 : a->order;
-            int kb = (G.stage_index == 5 && b->w > 20.0f) ? 9999 : b->order;
-            if (ka <= kb) break;
+            if (a->order <= b->order) break;
             int t = order[j - 1]; order[j - 1] = order[j]; order[j] = t;
         }
     }
@@ -15298,11 +15276,8 @@ static void draw_stage_pass_ex(int foreground, unsigned char alpha_scale,
         if (q->tex < 0 || q->tex >= G.stage.ntex) continue;
         if (q->order >= 50000 || q->a == 0) continue;
         int is_fg = quad_is_foreground(q);
-        /* level8's 20.48-unit hand wall is authored behind the player in
-         * the reference video.  The pack tags it 40002, so the foreground
-         * pass drew it over the player at the boss trigger.  Keep that card
-         * in the background pass. */
-        if (G.stage_index == 5 && q->w > 20.0f) is_fg = 0;
+        /* Boss 3's post-boss tunnel cards are tagged 40002 foreground.  PC
+         * draws the tunnel in front of Udonge, so leave both cards there. */
         /* Stage 3's final tunnel has a B_1_2 foreground card at x 63.36..67.20
          * over the same opening as the B_2_2 background card.  The player was
          * therefore drawn between the two tunnel layers.  Put that last card
