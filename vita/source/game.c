@@ -2945,8 +2945,12 @@ static void load_ui_assets(void)
                      ui_file("option_audio.png", &G.ui_opt_audio) &&
                      ui_file("option_back.png", &G.ui_opt_back) &&
                      ui_file("option_bgm.png", &G.ui_opt_bgm) &&
-                     ui_file("option_se.png", &G.ui_opt_se) &&
-                     ui_file("option_keyconfig.png", &G.ui_opt_keybox);
+                     ui_file("option_se.png", &G.ui_opt_se);
+    /* The converter names this card option_keyconfig_vita.png.  Keep the old
+     * name as a fallback for data folders made before that rename. */
+    if (!ui_file("option_keyconfig_vita.png", &G.ui_opt_keybox))
+        ui_file("option_keyconfig.png", &G.ui_opt_keybox);
+    G.ui_option_ok = G.ui_option_ok && G.ui_opt_keybox.tex != 0;
     /* Optional so an older data folder still gets the rest of Options. */
     ui_file("option_gallery_unlock.png", &G.ui_opt_gallery_unlock);
     ui_file("option_gallery_lock.png", &G.ui_opt_gallery_lock);
