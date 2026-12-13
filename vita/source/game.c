@@ -16396,6 +16396,22 @@ static float escape_gauge_cx(void)
     return cx;
 }
 
+/* The saimin gauge shares the player's feet anchor with the down gauge, but
+ * its 180x28 base is 53.6 px below the root.  At the Stage 3 boss floor the
+ * feet can sit at the bottom of the view, so the base falls under the
+ * foreground and off screen.  Raise only this hypnosis prompt enough to keep
+ * its full key and base above the bottom edge. */
+static float escape_gauge_cy(void)
+{
+    float cy = sy_of(G.py - PL_HH);
+    float bottom = cy + LEVER_GACHA_BASE_DY + 14.0f;
+    float max_bottom = VIEW_H - 6.0f;
+    if (bottom > max_bottom) cy -= bottom - max_bottom;
+    float top = cy - 33.0f;
+    if (top < 6.0f) cy += 6.0f - top;
+    return cy;
+}
+
 /* GamePhase anchors the LevarGachaView root to the player's feet while
  * State_Pl_Down is active. */
 static void draw_player_side_gauge(float progress, int key_side)
@@ -18231,9 +18247,10 @@ static void draw_hud(void)
     }
     if (G.saimin_t > 0) {
         /* Share the down-gauge clearance: the saimin gauge must not sit
-         * under Tatie's hypnosis closeup either. */
+         * under Tatie's hypnosis closeup either.  Its base also stays above
+         * the bottom foreground during the Stage 3 boss hypnosis. */
         G.gauge_last_x = escape_gauge_cx();
-        G.gauge_last_y = sy_of(G.py - PL_HH);
+        G.gauge_last_y = escape_gauge_cy();
         float sf = (float)G.saimin_presses / 20.0f;
         draw_lever_gauge(G.gauge_last_x, G.gauge_last_y, sf,
                          G.gauge_key_side);
