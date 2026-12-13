@@ -6836,6 +6836,11 @@ static float player_body_floor_top(float feet, float max_lift, float max_drop)
                               max_lift, max_drop);
 }
 
+/* Stage 3's authored hand-block ledges are taller than a knee: the pictured
+ * trench exits over a 0.92 block and the block faces reach about 1.22.  Keep
+ * the walk and ledge-catch limits together so they cannot drift apart. */
+#define STAGE3_LEDGE_STEP 1.25f
+
 /* Capture pair grounding (owner-requested; deliberately deviates from PC
  * FuckStart, which copies the captor's FuckingCameraPostion every frame with
  * no floor test).
@@ -7117,14 +7122,12 @@ static void player_move(float dx, float dy)
     if (!player_move_body_blocked(nx, G.py - PL_HH, running)) {
         G.px = nx;
     } else if (G.on_ground) {
-        float max_step = (G.stage_index == 1) ? 0.60f : 0.45f;
-        /* Stage 3's authored Ground_Hit can sit up to ~0.4 above the
-         * foreground line at a walkway lip.  The old 0.24 knee limit left
-         * the running body embedded in that lip; 0.45 covers the 0.44 step
-         * search and lets her stand on the authored surface.  Keep the
-         * larger rise on the running state only. */
+        float max_step = (G.stage_index == 1) ? 0.60f :
+                         (G.stage_index == 2) ? STAGE3_LEDGE_STEP : 0.45f;
+        /* Use the authored block limit for all Stage 3 grounded movement, not
+         * only running, so walking into those faces cannot catch her. */
         float max_rise = (G.stage_index == 1) ? 0.55f :
-                         (G.stage_index == 2 && running) ? 0.45f : 0.24f;
+                         (G.stage_index == 2) ? STAGE3_LEDGE_STEP : 0.24f;
         for (float s = 0.02f; s <= max_step; s += 0.02f) {
             if (!player_move_body_blocked(nx, G.py - PL_HH + s, running)) {
                 /* Only climb a surface that is actually under the new
@@ -8977,16 +8980,28 @@ static void update_player_physics(float dt)
     /* Ledge catch fallback: if the narrow centre point is over air but the
      * body is touching a ledge, use that ledge as support.  This is one
      * global rule for every stage; it does not change the point support used
-     * on slopes or normal landings.  Allow the same 0.24 step-up the grounded
-     * path uses, so a small raised lip does not leave the fall pose stuck. */
+     * on slopes or normal landings.  Use the same authored step-up limit as
+     * the grounded path.  Stage 3's hand-block ledges reach about 1.22, so
+     * the old 0.24 catch left those ledges holding the fall pose until a
+     * jump. */
     if (G.pstate != PS_DAMAGE && !G.on_ground && G.pvy <= 0.0f &&
         G.drop_t <= 0.0f) {
         float feet = G.py - PL_HH;
-        float body_top = player_body_floor_top(feet, 0.24f, 0.06f);
-        if (body_top > -10000.0f && body_top <= feet + 0.24f) {
-            G.py = body_top + PL_HH;
-            G.pvy = 0.0f;
-            G.on_ground = 1;
+        float step_up = (G.stage_index == 2) ? STAGE3_LEDGE_STEP : 0.24f;
+        float body_top = player_body_floor_top(feet, step_up, 0.06f);
+        if (body_top > -10000.0f && body_top <= feet + step_up) {
+            /* Stage 3's tall blocks make a dropoff look like a ledge to the
+             * body-width fallback.  If the centre has a lower floor below,
+             * let gravity reach it instead of snapping back to the lip. */
+            float below = (G.stage_index == 2)
+                ? player_support_top_at_foot(G.px, feet, 0.01f, 3.0f)
+                : -10000.0f;
+            if (G.stage_index != 2 || below <= -10000.0f ||
+                below >= body_top - 0.02f) {
+                G.py = body_top + PL_HH;
+                G.pvy = 0.0f;
+                G.on_ground = 1;
+            }
         }
     }
     if (G.on_ground) {
@@ -15288,6 +15303,13 @@ static void draw_stage_pass_ex(int foreground, unsigned char alpha_scale,
          * pass drew it over the player at the boss trigger.  Keep that card
          * in the background pass. */
         if (G.stage_index == 5 && q->w > 20.0f) is_fg = 0;
+        /* Stage 3's final tunnel has a B_1_2 foreground card at x 63.36..67.20
+         * over the same opening as the B_2_2 background card.  The player was
+         * therefore drawn between the two tunnel layers.  Put that last card
+         * in the background pass so the whole tunnel stays behind her. */
+        if (G.stage_index == 2 && q->order == 40004 &&
+            q->cx - q->w * 0.5f >= 63.0f)
+            is_fg = 0;
         if (is_fg != foreground) continue;
 
         /* The converter tags every StageBackImg child below -10000.  It is a

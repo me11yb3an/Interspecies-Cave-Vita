@@ -82,8 +82,9 @@ set(VITA_PLUGINS_DOC "${CMAKE_CURRENT_SOURCE_DIR}/../PLUGINS.txt")
 set(VITA_SFO "${CMAKE_CURRENT_BINARY_DIR}/param.sfo")
 add_custom_command(OUTPUT ${VITA_SFO}
     COMMAND ${VITA_MKSFOEX} -s APP_VER=${VITA_VERSION} -s TITLE_ID=${VITA_TITLEID}
-            -d ATTRIBUTE2=12
+            -d ATTRIBUTE2=12 -d PARENTAL_LEVEL=9
             "${VITA_APP_NAME}" ${VITA_SFO}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt
     COMMENT "Generating param.sfo"
     VERBATIM
 )
