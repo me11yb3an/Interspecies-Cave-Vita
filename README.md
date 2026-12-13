@@ -1,4 +1,4 @@
-# Interspecies Cave — PS Vita native port (v1.03)
+# Interspecies Cave — PS Vita native port (v1.03.1)
 
 A split build of **Udonge in Interspecies Cave** for PS Vita. The VPK contains
 **no playable game data**: the player must convert their own Steam copy on a PC
@@ -11,7 +11,7 @@ redistributed, and the developer's "Made with Unity" splash is not packaged.
 - `tools/` — the PC data converter (`udonge_pack.py`) and its requirements.
 - `build/make_port_credit_assets.py` — splash and credit asset builder.
 - `build/make_version_label.py` — exact PC TMP title label builder.
-- `dist/UDONGCAVE.vpk` — installable v1.03 package.
+- `dist/UDONGCAVE.vpk` — installable v1.03.1 package.
 - `README.md` and `PLUGINS.txt` — description, install and plugin notes.
 
 This repository does **not** include the original `UdonGame` data, checkpoints,
@@ -19,6 +19,7 @@ converted data folders, build outputs or Vita3K files. Supply your own Steam
 copy to the converter.
 
 * App package / title ID: `UDONGCAVE`
+* Release version: `v1.03.1` (Vita `APP_VER` stays `01.03`)
 * Data folder: `ux0:/data/Interspecies Cave/`
 * LiveArea title: `Interspecies Cave`
 * Native Vita resolution: 960×544 (the PC game's 960×540 canvas, full screen)
@@ -70,7 +71,7 @@ DMR can only grow what the system makes available.
    `--game` must point at the folder that contains `UdonGame_Data`. The
    converter reads your installed copy and writes only derived packs.
 
-   The Windows converter EXE is in the v1.03 GitHub release. It needs
+   The Windows converter EXE is in the v1.03.1 GitHub release. It needs
    Python 3.10+ and the `tools/` files from the source archive; or use the
    Python converter above.
 

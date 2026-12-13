@@ -3,20 +3,20 @@
 The raw Steam data folder is left untouched.  Two package assets are produced:
 
   sce_sys/credits_ed_4.png     the ED credits page with the extra line baked in
-  sce_sys/splash_port_credit.png  transparent "PORT BY ME11YBEAN" splash overlay
+  sce_sys/splash_port_credit.png  transparent "PORT BY ME11YB3AN" splash overlay
 
-The ED credit line uses the game's own PixelMplus SDF face at 21.5 px, the
-size that matches the authored `Project` word (73x22 px), with no extra bold
-pass.  The developer card is the supplied PC reference at its native 943x526
+Both port lines use Arial Bold so the splash and end credits share one font.
+The ED credit line is 21.5 px, the size that matches the authored `Project`
+word (73x22 px), with no extra bold pass.  The developer card is the supplied PC reference at its native 943x526
 size, placed at 0,0 on the 960x544 card.  Its MADE WITH and Unity lockup are
 not redrawn, so the original sharp lettering and background are kept and no
 reconstructed fill patch is needed.  The reference's baked port line is
 removed with a median of its own background; the runtime overlay draws the
-single black PORT BY ME11YBEAN credit.  The missing right and bottom margins
+single black PORT BY ME11YB3AN credit.  The missing right and bottom margins
 are mirrored from the reference's own edge pixels, so there is no seam.  The
-splash PORT BY ME11YBEAN overlay uses Arial Bold at 13 px with 5 px tracking.
-The ED credit line is unchanged because it belongs to the authored ED staff
-list, not the Unity card.
+splash PORT BY ME11YB3AN overlay uses Arial Bold at 13 px with 5 px tracking.
+The ED credit line keeps the approved 21.5 px size and position; its face is
+now Arial Bold to match the splash.
 
 Usage:
     python build/make_port_credit_assets.py
@@ -43,7 +43,7 @@ DATA = os.path.join(ROOT, "UdonGame", "UdonGame_Data")
 UI = os.path.join(ROOT, "dist", "Interspecies Cave", "ui")
 OUT = os.path.join(ROOT, "vita", "sce_sys")
 PREFIX = "PORT BY "
-NAME = "ME11YBEAN"
+NAME = "ME11YB3AN"
 TEXT = PREFIX + NAME
 # The authored `Project` word on ed_4.png is 73x22 px.  The same face at this
 # size reproduces that box; no extra bold pass.
@@ -145,13 +145,28 @@ def save_indexed(im, path):
     indexed.save(path, optimize=True)
 
 
-def build_credits(font, atlas):
-    # The old 17.52 px line plus a one-pixel dilation made the port credit
-    # thicker than the authored text.
-    line = pack._render_tmp_label(font, atlas, TEXT, CREDIT_SIZE)
+def load_arial_credit_face():
+    return ImageFont.truetype(ARIAL_BOLD, CREDIT_SIZE)
+
+
+def render_arial_credit(face, text):
+    widths = [face.getlength(c) for c in text]
+    width = int(round(sum(widths))) + 4
+    im = Image.new("L", (width, 30), 0)
+    draw = ImageDraw.Draw(im)
+    draw.text((2, 0), text, font=face, fill=255)
+    return im.crop(im.getbbox())
+
+
+def build_credits(face):
+    # Both port lines use Arial Bold.  The ED line keeps the approved 21.5 px
+    # size and position; no extra bold pass.
+    line = render_arial_credit(face, TEXT)
+    rgba = Image.new("RGBA", line.size, (255, 255, 255, 0))
+    rgba.putalpha(line)
     page = Image.open(os.path.join(UI, "ed_4.png")).convert("RGBA")
     # The last staff line is at x=155, top y=292; the staff rows advance 29 px.
-    page.alpha_composite(line, (155, 321))
+    page.alpha_composite(rgba, (155, 321))
     out = os.path.join(OUT, "credits_ed_4.png")
     save_indexed(page, out)
     print("credits:", out, "line", line.size, "at", (155, 321))
@@ -239,9 +254,8 @@ def main():
         build_dev_splash()
         return
     face = load_arial_face()
-    env = UnityPy.load(DATA)
-    font, atlas = load_font(env)
-    build_credits(font, atlas)
+    credit_face = load_arial_credit_face()
+    build_credits(credit_face)
     build_dev_splash()
     build_splash(face)
 
