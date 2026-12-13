@@ -16382,6 +16382,15 @@ static void draw_lever_gauge(float cx, float root_cy, float progress, int key_si
              255, 255, 255, hud_group_a(255));
 }
 
+static float escape_gauge_cx_on_screen(float cx)
+{
+    float lo = LEVER_GACHA_HALF_W + 6.0f;
+    float hi = VIEW_W - LEVER_GACHA_HALF_W - 6.0f;
+    if (cx < lo) cx = lo;
+    if (cx > hi) cx = hi;
+    return cx;
+}
+
 /* The PC anchors the escape gauge 150 px left of the player, but that puts
  * it under Tatie's closeup whenever the player is near screen centre.  Keep
  * the prompt on the player's other (right) side, clear of the 513x637 portrait
@@ -16393,7 +16402,7 @@ static float escape_gauge_cx(void)
     float hi = VIEW_W - LEVER_GACHA_HALF_W - 6.0f;
     if (cx < lo) cx = lo;
     if (cx > hi) cx = hi;
-    return cx;
+    return escape_gauge_cx_on_screen(cx);
 }
 
 /* The authored root places the key at the anchor and the 180x28 base
@@ -16403,21 +16412,11 @@ static float escape_gauge_cx(void)
 static float escape_gauge_cy(float anchor_cy)
 {
     float cy = anchor_cy - (LEVER_GACHA_BASE_DY + 14.0f);
-    float bottom = cy + LEVER_GACHA_BASE_DY + 14.0f;
-    float max_bottom = VIEW_H - 6.0f;
-    if (bottom > max_bottom) cy -= bottom - max_bottom;
+    if (anchor_cy > VIEW_H - 6.0f)
+        cy -= anchor_cy - (VIEW_H - 6.0f);
     float top = cy - 33.0f;
     if (top < 6.0f) cy += 6.0f - top;
     return cy;
-}
-
-static float escape_gauge_cx_on_screen(float cx)
-{
-    float lo = LEVER_GACHA_HALF_W + 6.0f;
-    float hi = VIEW_W - LEVER_GACHA_HALF_W - 6.0f;
-    if (cx < lo) cx = lo;
-    if (cx > hi) cx = hi;
-    return cx;
 }
 
 /* GamePhase anchors the LevarGachaView root to the player's feet while
@@ -16518,7 +16517,7 @@ static void draw_world_capture(void)
     float gage_off_x, gage_off_y;
     capture_gauge_offset(G.h_enemy_id, e->dir, &gage_off_x, &gage_off_y);
     float gage_cx = escape_gauge_cx_on_screen(sx_of(e->x + gage_off_x));
-    float gage_cy = escape_gauge_cy(sy_of(e->y + gage_off_y));
+    float gage_anchor_y = sy_of(e->y + gage_off_y);
     draw_stage();
     draw_web_barriers();   /* PC Character 0, below foreground and actors */
     draw_stage_foreground();
@@ -16546,6 +16545,10 @@ static void draw_world_capture(void)
     }
     float pair_bottom = sy_of(e->y - pair_dh * 0.5f);
     draw_capture_foreground_veil(pair_bottom, pair_dh);
+    /* The authored GagePositon can sit behind the lower foreground veil.
+     * Anchor the prompt above that veil lip as well as above its own point. */
+    float fg_lip = pair_bottom - pair_dh * CAPTURE_FG_OVERLAP * PPU;
+    float gage_cy = escape_gauge_cy(fminf(gage_anchor_y, fg_lip));
 
     G.camx = old_camx;
     G.camy = old_camy;
