@@ -70,8 +70,9 @@ DMR can only grow what the system makes available.
    `--game` must point at the folder that contains `UdonGame_Data`. The
    converter reads your installed copy and writes only derived packs.
 
-   The Windows converter EXE is not included in this repository. Use the
-   Python converter above; it needs the same Python packages.
+   The Windows converter EXE is in the v1.03 GitHub release. It needs
+   Python 3.10+ and the `tools/` files from the source archive; or use the
+   Python converter above.
 
 2. Copy the generated `Interspecies Cave` folder to the Vita so you end up with:
 
