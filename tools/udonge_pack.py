@@ -3294,6 +3294,92 @@ def write_ui(env, out: str, data_dir: str):
     print(f"  UI: {', '.join(saved) if saved else 'none found'}")
 
 
+def write_stage3_clear_rows(env, data_dir: str, ui_dir: str):
+    """Bake the seven extra Stage 3 clear rows for every conversion mode.
+
+    PC level10 has one Stage 3 row.  The port shows all eight entries whose
+    openClearNo is 3.  The seven added rows use the game's own gallery
+    thumbnail, the exact PixelMplus TMP font at the authored row size, and the
+    authored second line copied from clear_stage3_a.png (including the pink
+    "Gallery" word).
+
+    A raw conversion previously kept only clear_stage3_a.png, so its clear
+    screen showed only Fake Udonge.  The compact build happened to receive
+    these rows from a developer script.  Run the same bake in both modes.
+    """
+    rows = (
+        ("b", "gallery_btn_mon09.png", "Hypnosis Mode"),
+        ("c", "gallery_btn_go10.png", "Fake Udonge"),
+        ("d", "gallery_btn_go11.png", "Fake Udonge A"),
+        ("e", "gallery_btn_go12.png", "Fake Udonge B"),
+        ("f", "gallery_btn_go13.png", "Boss 3"),
+        ("g", "gallery_btn_oth01.png", "Tatie"),
+        ("h", "gallery_btn_oth03.png", "Ending"),
+    )
+    authored_path = os.path.join(ui_dir, "clear_stage3_a.png")
+    if not os.path.isfile(authored_path):
+        print("  note: clear_stage3_a.png missing; extra Stage 3 rows skipped")
+        return
+
+    # A clean converter install may not include the developer gallery inputs
+    # (gen_gallery_ui.py, its scene dump and the gallery_btn_* files).  Keep a
+    # small baked copy of the seven extra rows so those conversions still get
+    # all eight Stage 3 entries.  These files go only into the data folder.
+    fallback_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "stage3_clear_fallback")
+
+    def copy_fallback(reason: str) -> bool:
+        missing_fallback = [
+            "clear_stage3_%s.png" % suffix for suffix in "bcdefgh"
+            if not os.path.isfile(os.path.join(fallback_dir,
+                                               "clear_stage3_%s.png" % suffix))]
+        if missing_fallback:
+            print("  WARNING: Stage 3 clear rows incomplete: " + reason
+                  + "; fallback missing " + ", ".join(missing_fallback))
+            return False
+        for suffix in "bcdefgh":
+            name = "clear_stage3_%s.png" % suffix
+            shutil.copyfile(os.path.join(fallback_dir, name),
+                            os.path.join(ui_dir, name))
+        print("  clear rows: copied baked fallback (%s)" % reason)
+        return True
+
+    missing = [name for _suffix, name, _text in rows
+               if not os.path.isfile(os.path.join(ui_dir, name))]
+    if missing:
+        copy_fallback("gallery icons missing")
+        return
+    loaded = write_menu_labels(env, ui_dir, data_dir, emit=False)
+    if not loaded:
+        copy_fallback("PixelMplus TMP font unavailable")
+        return
+    font, atlas = loaded
+
+    authored = Image.open(authored_path).convert("RGBA")
+    # The icon occupies x=0..31 for the full 32 px height.  Copy only the
+    # text half of the second line, or the authored Fake Udonge icon bleeds
+    # through under every new row's icon.
+    line2 = authored.crop((32, 16, 220, 32))
+
+    for suffix, icon_name, name in rows:
+        row = Image.new("RGBA", (220, 32), (255, 255, 255, 0))
+        icon = Image.open(os.path.join(ui_dir, icon_name)).convert("RGBA")
+        icon = icon.resize((32, 32), Image.LANCZOS)
+        row.alpha_composite(icon, (0, 0))
+
+        # The baked row text is 11 px tall, which is PixelMplus TMP at 13 px
+        # (18 px would be 18 px tall and 40% too wide).
+        label = _render_tmp_label(font, atlas, '"%s"' % name, 13.0)
+        # The SDF downscale leaves grey edge pixels that read as blur at 1:1.
+        # PixelMplus is a bitmap face, so keep a hard 1-bit edge like the row.
+        label.putalpha(label.getchannel("A").point(
+            lambda v: 255 if v >= 128 else 0))
+        row.alpha_composite(label, (47, 5))
+        row.alpha_composite(line2, (32, 16))
+        row.save(os.path.join(ui_dir, "clear_stage3_%s.png" % suffix))
+        print("  clear row %s: %s" % (suffix, name))
+
+
 def write_story(game_dir: str, out: str):
     """Extract the opening story paragraphs from the game's localization table."""
     bundle = os.path.join(game_dir, "DLC", "localization-string-tables-english_assets_all.bundle")
@@ -3564,6 +3650,7 @@ def main():
     actor_vram = pack_texture_bytes(os.path.join(out, "actors.udp")) / 1048576
     write_h_scenes(env, out, os.path.join(out, "ui"))
     write_gallery_ui_assets(data_dir, out)
+    write_stage3_clear_rows(env, data_dir, os.path.join(out, "ui"))
 
     manifest = {
         "format": VERSION,

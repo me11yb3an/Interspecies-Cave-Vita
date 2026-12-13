@@ -3123,6 +3123,15 @@ static const EnemyStat *stat_for(int id)
     return NULL;
 }
 
+/* The three authored boss records have 225 HP.  The owner asked for 30% more:
+ * 225 * 130% = 292.5, rounded to the nearest whole HP (293).  Non-boss
+ * enemies keep their authored HP unchanged. */
+static int enemy_hp_with_boss_bonus(int hp, int boss)
+{
+    if (!boss) return hp;
+    return (hp * 13 + 5) / 10;
+}
+
 static int default_gameover_for(int id)
 {
     switch (id) {
@@ -4885,7 +4894,7 @@ static void load_stage(int idx)
             e->id = sp->eid;
             e->x = sp->x;
             e->y = sp->y;
-            e->maxhp = e->hp = st->hp;
+            e->maxhp = e->hp = enemy_hp_with_boss_bonus(st->hp, st->boss);
             e->boss = st->boss;
             e->active = e->boss ? 0 : 1;
             e->gameover = st->gameover ? st->gameover : default_gameover_for(sp->eid);
@@ -6816,6 +6825,17 @@ static float player_support_top_at_foot(float x, float feet,
                               feet, max_lift, max_drop);
 }
 
+/* PC support is the 0.010-wide GroundCol under the centre.  The Vita body is
+ * an AABB, so a falling body can catch the side of a ledge while that narrow
+ * point is over air.  This body-width query is used only as a fallback when
+ * the point query finds no floor: it lands her on the ledge she is already
+ * touching, instead of leaving her in PS_JUMP until she jumps free. */
+static float player_body_floor_top(float feet, float max_lift, float max_drop)
+{
+    return player_support_top(G.px - PL_HW, G.px + PL_HW, feet,
+                              max_lift, max_drop);
+}
+
 /* Capture pair grounding (owner-requested; deliberately deviates from PC
  * FuckStart, which copies the captor's FuckingCameraPostion every frame with
  * no floor test).
@@ -7424,7 +7444,7 @@ static Enemy *spawn_enemy_at(int eid, float x, float y)
     e->id = eid;
     e->x = x;
     e->y = y;
-    e->maxhp = e->hp = st->hp;
+    e->maxhp = e->hp = enemy_hp_with_boss_bonus(st->hp, st->boss);
     e->boss = st->boss;
     e->active = 1;
     e->gameover = st->gameover ? st->gameover : default_gameover_for(eid);
@@ -8954,6 +8974,21 @@ static void update_player_physics(float dt)
      * below the feet; a real fall deeper than 6 cm still continues. */
     if (!G.on_ground && G.pvy <= 0.0f && G.drop_t <= 0.0f)
         settle_player_on_floor(0.06f, 0.02f);
+    /* Ledge catch fallback: if the narrow centre point is over air but the
+     * body is touching a ledge, use that ledge as support.  This is one
+     * global rule for every stage; it does not change the point support used
+     * on slopes or normal landings.  Allow the same 0.24 step-up the grounded
+     * path uses, so a small raised lip does not leave the fall pose stuck. */
+    if (G.pstate != PS_DAMAGE && !G.on_ground && G.pvy <= 0.0f &&
+        G.drop_t <= 0.0f) {
+        float feet = G.py - PL_HH;
+        float body_top = player_body_floor_top(feet, 0.24f, 0.06f);
+        if (body_top > -10000.0f && body_top <= feet + 0.24f) {
+            G.py = body_top + PL_HH;
+            G.pvy = 0.0f;
+            G.on_ground = 1;
+        }
+    }
     if (G.on_ground) {
         G.jumps = 0;
         G.pvy = 0;
