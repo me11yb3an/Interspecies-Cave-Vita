@@ -1245,6 +1245,13 @@ namespace UdongeConverter
         public ConverterForm(Options options, GameFont font)
         {
             Text = "Interspecies Cave Converter";
+            try
+            {
+                Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            }
+            catch
+            {
+            }
             ClientSize = new Size(900, 660);
             MinimumSize = new Size(820, 680);
             StartPosition = FormStartPosition.CenterScreen;
