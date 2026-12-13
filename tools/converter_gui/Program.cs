@@ -5,6 +5,9 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.IO.Compression;
+using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -68,6 +71,7 @@ namespace UdongeConverter
         public bool Force;
         public bool Help;
         public bool Headless;
+        public bool Gui;
 
         public static Options Parse(string[] args)
         {
@@ -80,9 +84,10 @@ namespace UdongeConverter
                 else if (a == "--skip" && i + 1 < args.Length) o.Skip = args[++i];
                 else if (a == "--log" && i + 1 < args.Length) o.LogPath = args[++i];
                 else if (a == "--force") o.Force = true;
+                else if (a == "--gui") o.Gui = true;
                 else if (a == "--help" || a == "-h" || a == "/?") o.Help = true;
             }
-            o.Headless = o.Input.Length > 0 && o.Output.Length > 0;
+            o.Headless = !o.Gui && o.Input.Length > 0 && o.Output.Length > 0;
             return o;
         }
     }
@@ -91,6 +96,11 @@ namespace UdongeConverter
     {
         public static string Find()
         {
+            // The release EXE carries its own fixed tools, gallery inputs and
+            // GUI font.  Prefer them so an old source folder cannot make a new
+            // EXE run the old converter.
+            string embedded = EmbeddedBundle.EnsureExtracted();
+            if (embedded != null) return embedded;
             List<string> starts = new List<string>();
             starts.Add(AppDomain.CurrentDomain.BaseDirectory);
             starts.Add(Environment.CurrentDirectory);
@@ -111,6 +121,71 @@ namespace UdongeConverter
                 }
             }
             return null;
+        }
+    }
+
+    internal static class EmbeddedBundle
+    {
+        private const string ResourceName = "UdongeConverter.ConverterBundle.zip";
+
+        public static string EnsureExtracted()
+        {
+            try
+            {
+                Assembly assembly = Assembly.GetExecutingAssembly();
+                using (Stream input = assembly.GetManifestResourceStream(ResourceName))
+                {
+                    if (input == null) return null;
+                    byte[] data;
+                    using (MemoryStream buffer = new MemoryStream())
+                    {
+                        input.CopyTo(buffer);
+                        data = buffer.ToArray();
+                    }
+                    string hash;
+                    using (SHA256 sha = SHA256.Create())
+                    {
+                        byte[] digest = sha.ComputeHash(data);
+                        StringBuilder sb = new StringBuilder();
+                        for (int i = 0; i < 8; i++) sb.Append(digest[i].ToString("x2"));
+                        hash = sb.ToString();
+                    }
+                    string root = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "InterspeciesCaveConverter", "bundle-" + hash);
+                    string script = Path.Combine(root, "tools", "udonge_pack.py");
+                    string marker = Path.Combine(root, ".complete");
+                    if (File.Exists(script) && File.Exists(marker)) return root;
+
+                    string parent = Path.GetDirectoryName(root);
+                    Directory.CreateDirectory(parent);
+                    if (Directory.Exists(root))
+                    {
+                        try { Directory.Delete(root, true); }
+                        catch { return null; }
+                    }
+                    string zip = Path.Combine(Path.GetTempPath(),
+                        "udonge-converter-" + Guid.NewGuid().ToString("N") + ".zip");
+                    string temp = root + ".tmp-" + Guid.NewGuid().ToString("N");
+                    try
+                    {
+                        File.WriteAllBytes(zip, data);
+                        ZipFile.ExtractToDirectory(zip, temp);
+                        Directory.Move(temp, root);
+                        File.WriteAllText(marker, "ok");
+                    }
+                    finally
+                    {
+                        try { File.Delete(zip); } catch { }
+                        try { if (Directory.Exists(temp)) Directory.Delete(temp, true); } catch { }
+                    }
+                    return File.Exists(script) ? root : null;
+                }
+            }
+            catch
+            {
+                return null;
+            }
         }
     }
 

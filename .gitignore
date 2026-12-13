@@ -12,3 +12,6 @@ rollbacks/
 __pycache__/
 *.pyc
 *.log
+tools/converter_bundle.zip
+dist/Interspecies Cave Converter.exe
+dist/eboot.bin

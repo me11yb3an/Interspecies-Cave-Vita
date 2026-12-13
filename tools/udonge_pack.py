@@ -1707,6 +1707,9 @@ def write_menu_labels(env, ui_dir: str, data_dir: str, emit: bool = True):
         ("決定キーで開始", "stage_go_start.png", 24.0),
         ("Audio", "option_audio.png", 24.0),
         ("KeyConfig(Vita)", "option_keyconfig_vita.png", 24.0),
+        ("KeyConfig", "option_keyconfig.png", 24.0),
+        ("English", "option_english.png", 24.0),
+        ("Language", "option_language.png", 24.0),
         ("Back", "option_back.png", 24.0),
         ("BGM", "option_bgm.png", 24.0),
         ("SE", "option_se.png", 24.0),
@@ -1716,6 +1719,7 @@ def write_menu_labels(env, ui_dir: str, data_dir: str, emit: bool = True):
         ("Gallery : Lock", "option_gallery_lock.png", 24.0),
         ("Jump", "key_jump.png", 24.0),
         ("Close Attack", "key_close.png", 20.0),
+        ("Attack", "key_attack.png", 24.0),
         ("(Ok)", "key_ok.png", 18.0),
         ("(Cancel)", "key_cancel.png", 18.0),
         ("Fire", "key_fire.png", 24.0),
@@ -1729,7 +1733,12 @@ def write_menu_labels(env, ui_dir: str, data_dir: str, emit: bool = True):
         # (MenuTitle is 38 px) with the same letterforms as the title menu.
         ("Menu", "menu_header.png", 38.0),
         ("Option", "menu_pause_options.png", 24.0),
+        ("Option", "menu_pause_option.png", 24.0),
         ("Select Stage", "menu_stage_select.png", 24.0),
+        ("Stage Select", "stage_select_title.png", 24.0),
+        ("Restart Level", "menu_restart.png", 24.0),
+        ("Exit to Main Menu", "menu_exit.png", 24.0),
+        ("Resume", "menu_resume.png", 24.0),
         ("Back to Title", "menu_back_title.png", 24.0),
         ("Close", "menu_close.png", 24.0),
         ("Back to the Stage Selection?", "menu_confirm_stage.png", 24.0),
@@ -3079,6 +3088,74 @@ def write_result_ui(data_dir: str, ui_dir: str):
     print(f"  result screens: {exported} image(s)")
 
 
+def _find_ui_asset(env, name: str, kind: str = "Texture2D"):
+    for o in env.objects:
+        if o.type.name != kind:
+            continue
+        try:
+            r = o.read()
+        except Exception:
+            continue
+        if getattr(r, "m_Name", "") == name:
+            return r
+    return None
+
+
+def _sprite_full_canvas(sprite) -> Image.Image:
+    """Rebuild a sprite's full authored rect; UnityPy trims transparent edges."""
+    rect = sprite.m_Rect
+    tr = sprite.m_RD.textureRect
+    width, height = int(round(rect.width)), int(round(rect.height))
+    canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    img = sprite.image.convert("RGBA")
+    canvas.alpha_composite(img, (int(round(tr.x - rect.x)),
+                                 int(round(height - (tr.y - rect.y) - img.height))))
+    return canvas
+
+
+def write_combat_ui(env, ui_dir: str) -> list[str]:
+    """Write the four PC combat-effect sheets the runtime loads from ui/.
+
+    minifire/attack_effect are the shot-hit and close-attack drawings; the
+    green and purple atlases are the recovery and Enemy7 effects.  These are
+    separate from the eight ui/effect_* sheets.  A clean conversion used to
+    miss them, so the runtime skipped each effect because its optional texture
+    was absent; it worked only on a developer's older data folder.
+    """
+    saved = []
+    for tex_name, filename in (
+            ("fire_pixel_red", "minifire.png"),
+            ("atlas_big_green", "recovery_effect.png"),
+            ("atlas_big_purple", "enemy7_orb.png")):
+        obj = _find_ui_asset(env, tex_name)
+        if obj is None or obj.image is None:
+            print(f"  WARNING: combat effect texture {tex_name} not found")
+            continue
+        obj.image.convert("RGBA").save(os.path.join(ui_dir, filename))
+        saved.append(filename)
+
+    # UdongeAttack's authored Attackeffect_0..6 are seven 247x244 frames.
+    # The runtime samples them as one horizontal 7-column strip.
+    frames = []
+    for i in range(7):
+        obj = _find_ui_asset(env, f"Attackeffect_{i}", "Sprite")
+        if obj is None or obj.image is None:
+            print(f"  WARNING: combat effect sprite Attackeffect_{i} not found")
+            frames = []
+            break
+        frames.append(_sprite_full_canvas(obj))
+    if frames:
+        width = max(f.width for f in frames)
+        height = max(f.height for f in frames)
+        strip = Image.new("RGBA", (width * len(frames), height), (0, 0, 0, 0))
+        for i, frame in enumerate(frames):
+            strip.alpha_composite(frame, (i * width, 0))
+        strip.save(os.path.join(ui_dir, "attack_effect.png"))
+        saved.append("attack_effect.png")
+    print(f"  combat effects: {', '.join(saved) if saved else 'none found'}")
+    return saved
+
+
 def write_ui(env, out: str, data_dir: str):
     """Extract the exact title-screen and splash-screen art from the game.
 
@@ -3144,6 +3221,10 @@ def write_ui(env, out: str, data_dir: str):
         ("Kye_LDown", "escape_key_left.png", "Texture2D"),
         ("Key_RDown", "escape_key_right.png", "Texture2D"),
         ("save", "save_point.png", "Sprite"),
+        # Pause-menu arrow (PC SelectView) and the static blink portrait
+        # fallback used when the animated tatie frames are unavailable.
+        ("Option_Select", "menu_selecter.png", "Texture2D"),
+        ("tatie 1", "hud_tatie_blink.png", "Sprite"),
         # Exact PC GameOver result sheets.  Each id is the FuckingEnemyId used
         # by GameOverSceneBase (GO0, GO1, ...).  The PC prefab animates these
         # as gameover_*_loop flipbooks; the port keeps the first sheet as its
@@ -3289,6 +3370,7 @@ def write_ui(env, out: str, data_dir: str):
             saved.append(filename)
         else:
             print(f"  WARNING: effect texture {tex_name} not found")
+    saved.extend(write_combat_ui(env, ui_dir))
     write_menu_labels(env, ui_dir, data_dir)
     write_result_ui(data_dir, ui_dir)
     print(f"  UI: {', '.join(saved) if saved else 'none found'}")
@@ -3478,6 +3560,11 @@ def write_gallery_ui_assets(data_dir: str, out: str):
     child_env = os.environ.copy()
     child_env["UDONGE_GAME_DATA"] = data_dir
     child_env["UDONGE_UI_DIR"] = ui_dir
+    # The converter must feed the gallery its own freshly extracted story,
+    # not a developer dist folder.  Keep the generated header out of the
+    # source tree too; the data folder is the converter's only output.
+    child_env["UDONGE_STORY_DIR"] = os.path.join(out, "story")
+    child_env["UDONGE_OPED_HEADER"] = os.path.join(out, "oped_text_data.h")
     try:
         subprocess.run([sys.executable, script], check=True, env=child_env)
     except Exception as e:
@@ -3556,6 +3643,109 @@ def format_size(n: int) -> str:
     if n >= 1024 ** 3:
         return f"{n / (1024 ** 3):.2f} GiB"
     return f"{n / (1024 ** 2):.1f} MiB"
+
+
+RUNTIME_SOURCE = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "vita", "source", "game.c")
+
+
+def verify_runtime_assets(out: str, check_audio: bool = True) -> list[str]:
+    """Check every asset the native runtime opens was written.
+
+    The converter uses curated extraction tables, so a new file name in
+    game.c or a skipped writer could otherwise leave a missing effect, menu,
+    portrait, story page or H scene while the conversion still says success.
+    This check turns that into a failed conversion with a coverage.txt report.
+    """
+    text = ""
+    if os.path.isfile(RUNTIME_SOURCE):
+        text = open(RUNTIME_SOURCE, encoding="utf-8", errors="replace").read()
+        text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+        text = re.sub(r"//[^\n]*", "", text)
+    else:
+        print("  coverage: vita/source/game.c not found; UI/audio list skipped")
+    package_pngs = {"icon0.png", "pic0.png", "bg0.png", "startup.png"}
+    missing = []
+    checked = 0
+
+    def need(rel: str):
+        nonlocal checked
+        checked += 1
+        if not os.path.isfile(os.path.join(out, rel)):
+            missing.append(rel)
+
+    for value in sorted(set(re.findall(r'"([^"\n]+\.png)"', text))):
+        if "/" in value or "%" in value or value in package_pngs:
+            continue
+        if value == "fate_font.png":
+            # The package copy is the approved fallback; either is fine.
+            package = os.path.join(os.path.dirname(RUNTIME_SOURCE),
+                                   "..", "sce_sys", value)
+            checked += 1
+            if not (os.path.isfile(os.path.join(out, "ui", value)) or
+                    os.path.isfile(os.path.normpath(package))):
+                missing.append("ui/" + value)
+            continue
+        need(os.path.join("ui", value))
+    if check_audio:
+        for value in sorted(set(re.findall(r'"([^"\n]+\.wav)"', text))):
+            if "/" in value or "%" in value:
+                continue
+            checked += 1
+            if not any(os.path.isfile(os.path.join(out, "audio", sub, value))
+                       for sub in ("se", "bgm")):
+                missing.append("audio/" + value)
+        for name in sorted(set(re.findall(r'audio_(?:se|bgm)\("([^"]+)"\)',
+                                          text))):
+            checked += 1
+            if not any(os.path.isfile(os.path.join(out, "audio", sub,
+                                                   name + ".wav"))
+                       for sub in ("se", "bgm")):
+                missing.append("audio/" + name + ".wav")
+
+    # Required output the UI/audio name scan cannot infer.
+    need("manifest.json")
+    for i in range(47):
+        need("ui/hud_tatie_%02d.png" % i)
+    for suffix in "bcdefgh":
+        need("ui/clear_stage3_%s.png" % suffix)
+    for page in ("opening.txt", "cave.txt", "ed_1.txt", "ed_2.txt",
+                 "ed_3.txt"):
+        need(os.path.join("story", page))
+    need("stats.dat")
+    need("actors.udp")
+    for gid in H_SCENE_IDS:
+        need("h/%d.udp" % gid)
+        need("hg/%d.udp" % gid)
+    manifest_path = os.path.join(out, "manifest.json")
+    if os.path.isfile(manifest_path):
+        try:
+            with open(manifest_path, encoding="utf-8") as f:
+                manifest = json.load(f)
+            for stage in manifest.get("stages", []):
+                rel = stage.get("file")
+                if rel:
+                    need(rel)
+        except Exception as exc:
+            print("  WARNING: cannot read manifest.json:", exc)
+            missing.append("manifest.json (unreadable)")
+    with open(os.path.join(out, "coverage.txt"), "w", encoding="utf-8") as f:
+        f.write("Interspecies Cave - runtime asset coverage\n\n")
+        f.write("checked: %d\nmissing: %d\n" % (checked, len(missing)))
+        f.write("audio checked: %s\n" % ("yes" if check_audio else "no"))
+        for item in missing:
+            f.write("  MISSING %s\n" % item)
+    if missing:
+        print("  coverage: %d runtime asset(s) missing -> coverage.txt"
+              % len(missing))
+    else:
+        if check_audio:
+            print("  coverage: all %d runtime assets present" % checked)
+        else:
+            print("  coverage: all %d checked runtime assets present "
+                  "(audio not checked)" % checked)
+    return missing
 
 
 def main():
@@ -3644,7 +3834,14 @@ def main():
     print(f"stats: player HP {game_data.get('PlayerHP')} enemies {len(enemies)}")
     write_ui(env, out, data_dir)
     write_story(game_dir, out)
-    audio_info = None if args.no_audio else write_audio(game_dir, out, full=True)
+    if args.no_audio:
+        audio_info = None
+        print("  audio: skipped by --no-audio")
+    else:
+        audio_info = write_audio(game_dir, out, full=True)
+        if audio_info is None:
+            sys.exit("audio extraction failed; rerun with --no-audio "
+                     "for a silent build")
     actor_info = write_actor_animation(env, out, fit_memory=True,
                                        budget=actor_budget)
     actor_vram = pack_texture_bytes(os.path.join(out, "actors.udp")) / 1048576
@@ -3696,6 +3893,8 @@ def main():
 
     with open(os.path.join(out, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=1)
+
+    missing_assets = verify_runtime_assets(out, check_audio=audio_info is not None)
 
     total = folder_bytes(out)
     breakdown = []
@@ -3770,6 +3969,8 @@ def main():
     print("done ->", os.path.abspath(out))
     if max_gb and total > max_gb * 1024 ** 3:
         sys.exit(f"data folder is {format_size(total)}, over the {max_gb:g} GiB budget")
+    if missing_assets:
+        sys.exit(f"{len(missing_assets)} runtime asset(s) missing; see coverage.txt")
     return 0
 
 
