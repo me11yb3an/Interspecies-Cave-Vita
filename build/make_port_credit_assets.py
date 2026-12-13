@@ -57,7 +57,6 @@ ARIAL_BOLD = os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
                           "Fonts", "arialbd.ttf")
 DEV_SPLASH = os.path.join(ROOT, "artwork", "intro", "splash_original.png")
 DEV_REFERENCE = os.path.join(ROOT, "artwork", "intro", "splash_pc_reference.png")
-VERSION_ASSET = os.path.join(OUT, "version.png")
 # The supplied PC reference is 943x526.  Its content coordinates match the
 # 960x544 card, so it is placed at 0,0 and its edge pixels are extended for
 # the missing right/bottom margins.  This keeps the original background and
@@ -216,15 +215,6 @@ def build_dev_splash():
     # the reference background avoids a colour band or a rectangular patch.
     port_clean = ref.crop((300, 420, 650, 445)).filter(ImageFilter.MedianFilter(21))
     im.paste(port_clean, (300, 420))
-    # PC version label: the converter bakes `v1.03` from the game's
-    # PixelMplus12-Regular SDF at 12 px.  The title uses it white; the splash
-    # bottom is light, so use the same glyphs in black, centred at the bottom.
-    if not os.path.isfile(VERSION_ASSET):
-        raise SystemExit("version label missing: %s" % VERSION_ASSET)
-    version = Image.open(VERSION_ASSET).convert("RGBA")
-    vx = (960 - version.width) // 2
-    vy = 544 - version.height - 12
-    im.paste((0, 0, 0), (vx, vy), version.getchannel("A"))
     im.save(DEV_SPLASH)
     os.makedirs(UI, exist_ok=True)
     shutil.copyfile(DEV_SPLASH, os.path.join(UI, "splash_original.png"))

@@ -1507,6 +1507,54 @@ def _render_tmp_label(font: dict, atlas: Image.Image, text: str, size: float) ->
     return out
 
 
+def _solidify_label_right(im: Image.Image, columns: int = 1) -> Image.Image:
+    """Make the final glyph's right edge fully opaque.
+
+    The 12 px SDF downscale leaves the last column of the title `3`
+    semi-transparent.  On the dark title screen that reads as a cut-off 3.
+    Only the rightmost column is raised, so the open left side of the 3 and
+    the rest of the font shape stay unchanged.  The pixels come from the PC
+    font atlas; no glyph shape is invented.
+    """
+    out = im.copy()
+    alpha = out.getchannel("A")
+    px = alpha.load()
+    w, h = out.size
+    start = max(0, w - max(1, int(columns)))
+    for y in range(h):
+        for x in range(start, w):
+            if px[x, y] > 0:
+                px[x, y] = 255
+    out.putalpha(alpha)
+    return out
+
+
+def _add_right_bearing(im: Image.Image, columns: int = 1) -> Image.Image:
+    """Restore the final glyph's right side bearing from the TMP advance.
+
+    `_render_tmp_label` crops to the ink bbox, which removes the small gap
+    between the 3 and the right edge of the PC text box.  Putting it back
+    keeps the text box at the PC corner while the 3 stays a little inside it.
+    """
+    out = Image.new("RGBA", (im.width + max(0, int(columns)), im.height),
+                    (255, 255, 255, 0))
+    out.alpha_composite(im, (0, 0))
+    return out
+
+
+def _pad_label(im: Image.Image, pad: int = 2) -> Image.Image:
+    """Add transparent texels around a label.
+
+    A label that ends exactly on the texture edge loses its last glyph column
+    to edge sampling on the Vita.  The PC title `v1.03` is 29 px wide and its
+    final `3` sits on that edge, so it needs this padding.
+    """
+    out = Image.new("RGBA", (im.width + pad * 2, im.height + pad * 2),
+                    (255, 255, 255, 0))
+    out.alpha_composite(im, (pad, pad))
+    return out
+
+
 def write_damage_digit_atlas(font: dict, atlas: Image.Image, ui_dir: str):
     """Bake the PC damage-number digits from their exact TMP font.
 
@@ -1695,6 +1743,10 @@ def write_menu_labels(env, ui_dir: str, data_dir: str, emit: bool = True):
             if any(ord(c) > 127 for c in text) and jp_font is not None and jp_atlas is not None:
                 use_font, use_atlas = jp_font, jp_atlas
             im = _render_tmp_label(use_font, use_atlas, text, size)
+            if filename == "version.png":
+                im = _solidify_label_right(im, 1)
+                im = _add_right_bearing(im, 1)
+                im = _pad_label(im, 2)
             im.save(os.path.join(ui_dir, filename))
             print(f"  font label {text}: {im.width}x{im.height}")
         except Exception as e:

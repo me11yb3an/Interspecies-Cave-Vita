@@ -9,7 +9,8 @@ redistributed, and the developer's "Made with Unity" splash is not packaged.
 
 - `vita/` — native Vita source, CMake build and package assets.
 - `tools/` — the PC data converter (`udonge_pack.py`) and its requirements.
-- `build/make_port_credit_assets.py` — splash, version and credit asset builder.
+- `build/make_port_credit_assets.py` — splash and credit asset builder.
+- `build/make_version_label.py` — exact PC TMP title label builder.
 - `dist/UDONGCAVE.vpk` — installable v1.03 package.
 - `README.md` and `PLUGINS.txt` — description, install and plugin notes.
 

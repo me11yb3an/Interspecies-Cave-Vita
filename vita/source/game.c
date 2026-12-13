@@ -2771,9 +2771,12 @@ static void load_ui_assets(void)
     /* PC Title.unity バージョンテキスト: PixelMplus12-Regular SDF at 12 px,
      * white, right/bottom aligned.  The converter bakes it from the PC TMP
      * font; the VPK copy keeps the label on older data folders. */
-    G.ui_version_ok = ui_file("version.png", &G.ui_version);
+    /* Prefer the packaged label: it has the 2 px transparent padding that
+     * stops the Vita cutting the last column of the 3.  An older data folder
+     * may still hold the unpadded 29x9 copy. */
+    G.ui_version_ok = pack_read("sce_sys/version.png", &G.ui_version, 0);
     if (!G.ui_version_ok)
-        G.ui_version_ok = pack_read("sce_sys/version.png", &G.ui_version, 0);
+        G.ui_version_ok = ui_file("version.png", &G.ui_version);
     if (!G.ui_intro_ok) load_intro_assets();
     G.fade_mask_ok = fade_file(&G.fade_mask);
     if (G.fade_mask_ok) gfx_fade_init(G.fade_mask.tex);
@@ -4612,8 +4615,9 @@ static void load_stage(int idx)
     g_reuse_stage_on_load = 0;
     /* The SEs gameplay plays most often.  Decoding them here (once per session)
      * keeps shots, footsteps, jumps and enemy cries off the memory card while
-     * the player is moving.  Boss cutscene sounds stay lazy: each plays once,
-     * on a screen that is already holding still. */
+     * the player is moving.  The boot worker fills the rest while the
+     * splash/title is up, so this list only orders the cache and keeps the
+     * first stage load short if the worker has not finished. */
     static const char *const hot_se[] = {
         "N_Shot_S", "N_Shot", "ShotHit", "red_bullet_impact", "AtackSE",
         "Dmg", "Fot_Step", "Jamp_01", "Jamp_Tyakuti", "Kutyu_0",
@@ -4717,8 +4721,9 @@ static void load_stage(int idx)
     /* Stage load is already a blocking screen, so turn the first play of every
      * gameplay sound into a RAM read here instead of a mid-fight hitch. */
     audio_preload_se(hot_se, (int)(sizeof(hot_se) / sizeof(hot_se[0])));
-    /* Hot list first (it orders the cache), then the rest of the folder: a
-     * first-use decode costs up to 116 ms and would land on a gameplay frame. */
+    /* The boot worker normally finished this during the splash/title.  Waiting
+     * here only covers a slow card; a first-use decode costs up to 116 ms and
+     * would land on a gameplay frame. */
     audio_preload_se_all();
     npc_diag("load_stage %d: se preload done", idx);
     npc_diag("stage %d loaded", idx);
@@ -18437,14 +18442,17 @@ static void draw_title(void)
                 }
             }
             if (G.ui_version_ok && G.ui_version.tex) {
-                /* VersonTxtView: right/bottom aligned in the 960x540 canvas
-                 * at x=957.5, y=2.5.  The port draws the 540 px title art at
-                 * y=2, so the label's top is 528 and its right edge is 957.5. */
+                /* VersonTxtView is right/bottom aligned at x=957.5, y=2.5
+                 * in the PC 960x540 canvas.  Keep the label in that corner.
+                 * version.png has 2 px transparent padding, and the 3's right
+                 * column is made opaque, so the glyph is complete.  The owner
+                 * requested a grey label; keep the font glyphs untouched and
+                 * tint the white texture (160, 160, 160). */
                 float vw = G.ui_version.w;
                 float vh = G.ui_version.h;
-                gfx_quad(G.ui_version.tex, 957.5f - vw * 0.5f,
+                gfx_quad(G.ui_version.tex, 957.5f - vw * 0.5f + 2.0f,
                          528.0f + vh * 0.5f, vw, vh,
-                         0, 0, 0, 1, 1, 255, 255, 255, 255);
+                         0, 0, 0, 1, 1, 160, 160, 160, 255);
             }
         } else {
             const char *items[3] = {"Start", "Gallery", "Options"};
@@ -20186,17 +20194,11 @@ static void draw_intro_credit(void)
             g_intro_credit.tex = 0;
     }
     if (!g_intro_credit.tex) return;
-    float in = G.intro_t / 0.45f;
-    float out = (2.8f - G.intro_t) / 0.45f;
-    if (in < 0.0f) in = 0.0f;
-    if (in > 1.0f) in = 1.0f;
-    if (out < 0.0f) out = 0.0f;
-    if (out > 1.0f) out = 1.0f;
-    float a = in < out ? in : out;
+    /* Hold the port credit with the card so the splash has one steady
+     * brightness for its whole 2.8 s. */
     gfx_quad(g_intro_credit.tex, 478.0f, 430.0f + g_intro_credit.h * 0.5f,
              (float)g_intro_credit.w, (float)g_intro_credit.h,
-             0, 0, 0, 1, 1, 255, 255, 255,
-             (unsigned char)(a * 255.0f));
+             0, 0, 0, 1, 1, 255, 255, 255, 255);
 }
 
 static void draw_intro(void)
@@ -20207,22 +20209,11 @@ static void draw_intro(void)
         gfx_quad(G.ui_intro_port.tex, VIEW_W * 0.5f, VIEW_H * 0.5f,
                  VIEW_W, VIEW_H, 0, 0, 0, 1, 1, 255, 255, 255, 255);
     } else if (G.ui_intro_dev.tex) {
-        /* The original PC/Unity custom splash: blurred logo backdrop, the
-         * sharp logo and the Made with Unity mark, cross-faded in and out. */
-        float in = G.intro_t / 0.45f;
-        float out = (2.8f - G.intro_t) / 0.45f;
-        if (in < 0.0f) in = 0.0f;
-        if (in > 1.0f) in = 1.0f;
-        if (out < 0.0f) out = 0.0f;
-        if (out > 1.0f) out = 1.0f;
-        float dev_a = in < out ? in : out;
-        gfx_quad(G.ui_intro_port.tex, VIEW_W * 0.5f, VIEW_H * 0.5f,
-                 VIEW_W, VIEW_H, 0, 0, 0, 1, 1,
-                 255, 255, 255,
-                 (unsigned char)((1.0f - in) * 255.0f));
+        /* The developer card is a static PC reference.  Hold it at full
+         * brightness for the whole 2.8 s; the old 0.45 s cross-fade in and
+         * out made the card visibly change brightness on the physical Vita. */
         gfx_quad(G.ui_intro_dev.tex, VIEW_W * 0.5f, VIEW_H * 0.5f,
-                 VIEW_W, VIEW_H, 0, 0, 0, 1, 1, 255, 255, 255,
-                 (unsigned char)(dev_a * 255.0f));
+                 VIEW_W, VIEW_H, 0, 0, 0, 1, 1, 255, 255, 255, 255);
     } else {
         /* Fade our splash to black; the title's own fade-in follows. */
         float a = 1.0f - G.intro_t / 0.45f;

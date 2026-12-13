@@ -60,6 +60,12 @@ typedef struct {
 
 static SeClip se_cache[SE_CACHE_MAX];
 static int se_cache_count = 0;
+/* The boot preload worker fills this cache while the splash and title are on
+ * screen.  The lock also covers the main thread's lazy first-use decode. */
+static SceUID se_cache_lock = -1;
+static SceUID se_preload_thread = -1;
+static void se_preload_all_impl(void);
+static int se_preload_main(SceSize args, void *argp);
 
 static SceUID audio_thread = -1;
 static SceUID audio_lock = -1;
@@ -442,15 +448,21 @@ void audio_se_stats(int *calls, int *decodes, double *ms)
     if (ms) *ms = se_stat_ms;
 }
 
-/* Main thread only.  A failed or missing file is remembered as a silent entry
- * so the game stops reopening it on every call (enemy_se("red_bullet") names a
- * file the PC asset dump does not contain and used to hit the memory card ten
- * times a second). */
+/* A failed or missing file is remembered as a silent entry so the game stops
+ * reopening it on every call (enemy_se("red_bullet") names a file the PC asset
+ * dump does not contain and used to hit the memory card ten times a second).
+ * The cache lock serializes the boot preload worker and the main thread; an
+ * existing entry is never moved or modified, so the returned pointer stays
+ * valid after the unlock. */
 static SeClip *se_clip_get(const char *name)
 {
     se_stat_calls++;
+    if (se_cache_lock >= 0) sceKernelLockMutex(se_cache_lock, 1, NULL);
     for (int i = 0; i < se_cache_count; i++) {
-        if (strcmp(se_cache[i].name, name) == 0) return &se_cache[i];
+        if (strcmp(se_cache[i].name, name) == 0) {
+            if (se_cache_lock >= 0) sceKernelUnlockMutex(se_cache_lock, 1);
+            return &se_cache[i];
+        }
     }
     if (se_cache_count >= SE_CACHE_MAX) {
         static int full_logged = 0;
@@ -458,6 +470,7 @@ static SeClip *se_clip_get(const char *name)
             full_logged = 1;
             audio_log("SE CACHE FULL (%d), %s not cached", SE_CACHE_MAX, name);
         }
+        if (se_cache_lock >= 0) sceKernelUnlockMutex(se_cache_lock, 1);
         return NULL;
     }
     SeClip *c = &se_cache[se_cache_count++];
@@ -467,6 +480,7 @@ static SeClip *se_clip_get(const char *name)
     uint64_t t0 = sceKernelGetProcessTimeWide();
     se_load_wav(c, name);
     se_stat_ms += (double)(sceKernelGetProcessTimeWide() - t0) / 1000.0;
+    if (se_cache_lock >= 0) sceKernelUnlockMutex(se_cache_lock, 1);
     return c;
 }
 
@@ -613,6 +627,23 @@ int audio_init(void)
         return 0;
     }
     sceKernelStartThread(audio_thread, 0, NULL);
+    /* Fill the SE cache while the splash and title are on screen.  The stage
+     * load then waits only for any remainder instead of decoding all 8.5 MiB
+     * on its own blocking screen. */
+    se_cache_lock = sceKernelCreateMutex("udonge_secache", 0, 0, NULL);
+    if (se_cache_lock >= 0) {
+        se_preload_thread = sceKernelCreateThread("udonge_sepre", se_preload_main,
+                                                  0x10000100, 0x8000, 0,
+                                                  SCE_KERNEL_CPU_MASK_USER_ALL, NULL);
+        if (se_preload_thread >= 0) {
+            if (sceKernelStartThread(se_preload_thread, 0, NULL) >= 0)
+                plugins_move_to_cpu3(se_preload_thread);
+            else {
+                sceKernelDeleteThread(se_preload_thread);
+                se_preload_thread = -1;
+            }
+        }
+    }
     return 1;
 }
 
@@ -631,6 +662,11 @@ void audio_shutdown(void)
         sceKernelDeleteThread(audio_thread);
         audio_thread = -1;
     }
+    if (se_preload_thread >= 0) {
+        sceKernelWaitThreadEnd(se_preload_thread, NULL, NULL);
+        sceKernelDeleteThread(se_preload_thread);
+        se_preload_thread = -1;
+    }
     if (audio_lock >= 0) sceKernelLockMutex(audio_lock, 1, NULL);
     if (bgm_pcm) free(bgm_pcm);
     bgm_pcm = NULL;
@@ -646,6 +682,10 @@ void audio_shutdown(void)
         se_cache[i].pcm = NULL;
     }
     se_cache_count = 0;
+    if (se_cache_lock >= 0) {
+        sceKernelDeleteMutex(se_cache_lock);
+        se_cache_lock = -1;
+    }
     if (audio_port >= 0) sceAudioOutReleasePort(audio_port);
     audio_port = -1;
     if (audio_log_file) {
@@ -760,8 +800,9 @@ void audio_play_se(const char *name)
     sceKernelUnlockMutex(audio_lock, 1);
 }
 
-/* Warm the cache from a loading screen.  The first stage load pays the only
- * memory-card reads; later stages, shots and footsteps are silent RAM reads. */
+/* Warm the cache from a loading screen.  The boot worker normally fills the
+ * rest while the splash/title is up; later stages, shots and footsteps are
+ * silent RAM reads. */
 void audio_preload_se(const char *const *names, int count)
 {
     if (!audio_running || !names) return;
@@ -774,13 +815,13 @@ void audio_preload_se(const char *const *names, int count)
               se_cache_count);
 }
 
-/* Every SE the game can play is only 47 files / 8.5 MiB decoded, so a load
- * screen can pay for all of them.  A first-use decode costs 1 ms for a short
- * impact and up to 116 ms for a boss scream (measured on hardware), and it
- * lands on whichever gameplay frame first plays that sound - that is the
- * remaining source of a partially loaded cache.  Scanning the folder means a
+/* Every SE the game can play is only 47 files / 8.5 MiB decoded.  A first-use
+ * decode costs 1 ms for a short impact and up to 116 ms for a boss scream
+ * (measured on hardware), and it lands on whichever gameplay frame first plays
+ * that sound.  The boot worker runs this scan while the splash/title is up;
+ * the stage load only waits for any remainder.  Scanning the folder means a
  * sound added to the data folder later is also covered. */
-void audio_preload_se_all(void)
+static void se_preload_all_impl(void)
 {
     if (!audio_running) return;
     /* Once per run is enough: the cache is never evicted and survives stage
@@ -815,6 +856,26 @@ void audio_preload_se_all(void)
     sceIoDclose(dfd);
     audio_log("SE preload all: %d/%d playable, %d cache entries", loaded, seen,
               se_cache_count);
+}
+
+static int se_preload_main(SceSize args, void *argp)
+{
+    (void)args;
+    (void)argp;
+    se_preload_all_impl();
+    return 0;
+}
+
+void audio_preload_se_all(void)
+{
+    /* The worker is already doing this scan.  Wait for it so the stage load
+     * never starts gameplay while a 116 ms decode is still in flight. */
+    if (se_preload_thread >= 0) {
+        sceKernelWaitThreadEnd(se_preload_thread, NULL, NULL);
+        sceKernelDeleteThread(se_preload_thread);
+        se_preload_thread = -1;
+    }
+    se_preload_all_impl();
 }
 
 void audio_set_bgm_volume(int volume)
