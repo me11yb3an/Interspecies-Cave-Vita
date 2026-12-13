@@ -16396,14 +16396,13 @@ static float escape_gauge_cx(void)
     return cx;
 }
 
-/* The saimin gauge shares the player's feet anchor with the down gauge, but
- * its 180x28 base is 53.6 px below the root.  At the Stage 3 boss floor the
- * feet can sit at the bottom of the view, so the base falls under the
- * foreground and off screen.  Raise the whole hypnosis prompt above the feet
- * and foreground, then keep its full key and base on screen. */
-static float escape_gauge_cy(void)
+/* The authored root places the key at the anchor and the 180x28 base
+ * LEVER_GACHA_BASE_DY (53.6 px) below it.  Put the whole gauge above its
+ * anchor, then keep the key and base inside the view.  Down and saimin use
+ * the player's feet as the anchor; captures use their authored GagePositon. */
+static float escape_gauge_cy(float anchor_cy)
 {
-    float cy = sy_of(G.py - PL_HH) - (LEVER_GACHA_BASE_DY + 14.0f);
+    float cy = anchor_cy - (LEVER_GACHA_BASE_DY + 14.0f);
     float bottom = cy + LEVER_GACHA_BASE_DY + 14.0f;
     float max_bottom = VIEW_H - 6.0f;
     if (bottom > max_bottom) cy -= bottom - max_bottom;
@@ -16412,12 +16411,21 @@ static float escape_gauge_cy(void)
     return cy;
 }
 
+static float escape_gauge_cx_on_screen(float cx)
+{
+    float lo = LEVER_GACHA_HALF_W + 6.0f;
+    float hi = VIEW_W - LEVER_GACHA_HALF_W - 6.0f;
+    if (cx < lo) cx = lo;
+    if (cx > hi) cx = hi;
+    return cx;
+}
+
 /* GamePhase anchors the LevarGachaView root to the player's feet while
  * State_Pl_Down is active. */
 static void draw_player_side_gauge(float progress, int key_side)
 {
     float cx = escape_gauge_cx();
-    float cy = sy_of(G.py - PL_HH);
+    float cy = escape_gauge_cy(sy_of(G.py - PL_HH));
     G.gauge_last_x = cx;
     G.gauge_last_y = cy;
     draw_lever_gauge(cx, cy, progress, key_side);
@@ -16509,8 +16517,8 @@ static void draw_world_capture(void)
      * the gameplay camera so the gauge does not jump to the pinned player. */
     float gage_off_x, gage_off_y;
     capture_gauge_offset(G.h_enemy_id, e->dir, &gage_off_x, &gage_off_y);
-    float gage_cx = sx_of(e->x + gage_off_x);
-    float gage_cy = sy_of(e->y + gage_off_y);
+    float gage_cx = escape_gauge_cx_on_screen(sx_of(e->x + gage_off_x));
+    float gage_cy = escape_gauge_cy(sy_of(e->y + gage_off_y));
     draw_stage();
     draw_web_barriers();   /* PC Character 0, below foreground and actors */
     draw_stage_foreground();
@@ -16577,8 +16585,9 @@ static void draw_h_scene(void)
         draw_red_h_world();
         draw_hp_bar_only();
         if (G.h_active && !G.h_break && G.h_phase == 0) {
-            float gx = sx_of(G.px + (float)G.facing * RED_GAGE_X);
-            float gy = sy_of(G.py - PL_HH + RED_GAGE_Y);
+            float gx = escape_gauge_cx_on_screen(
+                sx_of(G.px + (float)G.facing * RED_GAGE_X));
+            float gy = escape_gauge_cy(sy_of(G.py - PL_HH + RED_GAGE_Y));
             float prog = (float)G.h_presses /
                          (float)(G.h_need > 0 ? G.h_need : 1);
             G.gauge_last_x = gx;
@@ -18250,7 +18259,7 @@ static void draw_hud(void)
          * under Tatie's hypnosis closeup either.  Raise it above the feet
          * and foreground during the Stage 3 boss hypnosis. */
         G.gauge_last_x = escape_gauge_cx();
-        G.gauge_last_y = escape_gauge_cy();
+        G.gauge_last_y = escape_gauge_cy(sy_of(G.py - PL_HH));
         float sf = (float)G.saimin_presses / 20.0f;
         draw_lever_gauge(G.gauge_last_x, G.gauge_last_y, sf,
                          G.gauge_key_side);
