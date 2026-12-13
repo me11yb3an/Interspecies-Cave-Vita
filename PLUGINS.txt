@@ -1,0 +1,76 @@
+Optional PS Vita plugins for Interspecies Cave
+==============================================
+
+None of these files are included in the VPK or the data folder.
+They are entirely optional and must be installed by you.  The game
+runs normally with no plugins.  Do not run two always-on overclock
+plugins (for example PSVshell and LOLIcon) at the same time;
+path_oc is designed to coexist with PSVshell.
+
+DMR (memory, by GrapheneCt)
+  Optional, not required to launch or finish the game.  Without DMR
+  the game uses its stock 365 MiB budget: a 96 MiB newlib heap and a
+  96 MiB RAM + 32 MiB CDRAM vitaGL texture pool (128 MiB total).
+  Stage 2's fitted texture use is 101.6 MiB, so it still fits.
+  DMR lets the game raise the budget to the 381 MiB system limit and
+  grow the RAM pool to 224 MiB (256 MiB total texture memory).  That
+  extra headroom is recommended for Stage 2 and for future art, but
+  no stage requires it.  The game calls sceAppMgrGrowMemory itself;
+  DMR only has to be present.
+  Kernel hook supports 3.55-3.65 (author-tested on 3.65).
+  Install: copy DMR.skprx to ur0:tai/ and add under *KERNEL:
+      ur0:tai/DMR.skprx
+  https://github.com/GrapheneCt/DMR
+
+CapUnlocker (4th core, by GrapheneCt)
+  Games may use only CPU0-CPU2; CPU3 is reserved for the system.
+  CapUnlocker removes that kernel check, and this port then moves
+  its BGM decode thread onto CPU3 (affinity mask 0x80000); the
+  audio mixer keeps its CPU0-CPU2 placement, so the 21 ms audio
+  cadence is untouched.  It does nothing without the plugin: the
+  request fails and the game stays on three cores, as on stock.
+  Install: ur0:tai/CapUnlocker.skprx under *KERNEL.
+  https://github.com/GrapheneCt/CapUnlocker
+
+  Extra RAM is not extra texture memory.  The 381 MiB budget is
+  main memory; this build uses a 96 MiB newlib heap and a 224 MiB
+  vitaGL texture pool (380 MiB total, the largest split tested).
+  Native Steam Stage 1 art measures 93.4 MiB: a hardware test
+  loaded the native stage pack but left only 0.03 MiB of general
+  pool and did not reach native enemy preload, so the compact
+  stage packs remain in use.
+  LOLIcon is an overclock/FPS menu, not a RAM unlock.
+
+path_oc (500 MHz app-request plugin)
+  Grants the game's startup request for 500 MHz CPU.  This game asks
+  for 444 MHz on stock firmware and 500 MHz when the plugin allows
+  it; a saved PSVshell profile still takes priority.
+  Install path_oc.skprx under *KERNEL in ur0:tai/config.txt.
+  https://github.com/Rayz0rum/doom3bfg-vita (docs/PATH_OC.md)
+
+PSVshell or PSVshellPlus (manual overclock + HUD)
+  Set CPU 500 MHz, GPU 222 MHz, BUS 222 MHz, XBAR 166 MHz and save
+  a profile for UDONGCAVE.  These plugins keep priority over the
+  game's own clock requests.  path_oc can be used alongside them.
+  https://github.com/Electry/PSVshell
+  https://github.com/GrapheneCt/PSVshellPlus
+
+NoPowerLimits (optional)
+  Keeps full brightness while the game uses the 222 MHz GPU profile.
+  https://github.com/Electry/NoPowerLimitsVita
+
+fpsvita (optional frame pacing / anti-lag)
+  Use only if frames are uneven; it is not an FPS unlocker.
+  https://github.com/esp1esp1/fpsvita
+
+CPU Tweaks (optional)
+  Enables the Cortex-A9/PL310 hardware prefetchers.
+  https://github.com/devnoname120/vita_cpu_tweaks
+
+Overclocking raises heat and battery use.  DMR, CapUnlocker and
+path_oc are experimental community plugins; use them at your own
+risk.  This project does not ship, bundle or auto-install any
+plugin.
+
+A per-launch report is written to:
+  ux0:/data/Interspecies Cave/plugin-status.txt

@@ -1,0 +1,14 @@
+UdonGame/
+checkpoints/
+dist/Interspecies Cave/
+dist/Interspecies Cave (raw)/
+dist/Vita Test Package/
+build/vita/
+build/vita3k/
+evidence/
+rollbacks/
+.cloud-attachments/
+.freebuff/
+__pycache__/
+*.pyc
+*.log
