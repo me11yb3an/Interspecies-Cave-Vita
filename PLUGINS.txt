@@ -1,22 +1,19 @@
-Optional PS Vita plugins for Interspecies Cave
-==============================================
+PS Vita plugins for Interspecies Cave
+=====================================
 
-None of these files are included in the VPK or the data folder.
-They are entirely optional and must be installed by you.  The game
-runs normally with no plugins.  Do not run two always-on overclock
-plugins (for example PSVshell and LOLIcon) at the same time;
-path_oc is designed to coexist with PSVshell.
+DMR is required for this port.  All other files listed here are
+optional and must be installed by you.  None are included in the
+VPK or the data folder.  Do not run two always-on overclock plugins
+(for example PSVshell and LOLIcon) at the same time; path_oc is
+designed to coexist with PSVshell.
 
 DMR (memory, by GrapheneCt)
-  Optional, not required to launch or finish the game.  Without DMR
-  the game uses its stock 365 MiB budget: a 96 MiB newlib heap and a
-  96 MiB RAM + 32 MiB CDRAM vitaGL texture pool (128 MiB total).
-  Stage 2's fitted texture use is 101.6 MiB, so it still fits.
+  Required.  This port needs DMR for its memory setup.  The game
+  calls sceAppMgrGrowMemory itself; DMR only has to be present.
   DMR lets the game raise the budget to the 381 MiB system limit and
-  grow the RAM pool to 224 MiB (256 MiB total texture memory).  That
-  extra headroom is recommended for Stage 2 and for future art, but
-  no stage requires it.  The game calls sceAppMgrGrowMemory itself;
-  DMR only has to be present.
+  grow the RAM pool to 224 MiB (256 MiB total texture memory).
+  Without DMR the game falls back to the stock 365 MiB budget; that
+  configuration is not supported for the full build.
   Kernel hook supports 3.55-3.65 (author-tested on 3.65).
   Install: copy DMR.skprx to ur0:tai/ and add under *KERNEL:
       ur0:tai/DMR.skprx

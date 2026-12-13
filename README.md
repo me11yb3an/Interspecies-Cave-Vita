@@ -36,16 +36,19 @@ copy to the converter.
   vitaGL; without it the renderer cannot start). See the vitaGL prerequisite
   guide: https://samilops2.gitbook.io/vita-troubleshooting-guide/shader-compiler/extract-libshacccg.suprx
 * The PC Steam release of *Udonge in Interspecies Cave* (app `2640560`).
+* DMR (Dynamic Memory Reclaim) by GrapheneCt, installed as
+  `ur0:tai/DMR.skprx` under `*KERNEL` in `ur0:tai/config.txt`. The port needs
+  it for its memory setup. See https://github.com/GrapheneCt/DMR.
 * Python 3.10+ on the PC, plus `pip install -r tools/requirements.txt`.
 * Optional, for rebuilding the VPK: [VitaSDK](https://vitasdk.org/) and CMake + Ninja.
 
-## Optional performance plugins (player-installed)
+## Performance plugins (DMR required)
 
-The VPK and data folder contain **no plugin files**. These are optional
-community plugins; install them yourself only if you want the extra headroom.
-The game runs normally with none of them installed. Do not run two always-on
-overclock plugins (for example PSVshell and LOLIcon) together; `path_oc` is
-designed to coexist with PSVshell. Overclocking raises heat and battery use.
+The VPK and data folder contain **no plugin files**. DMR is required; install
+it before launch. The other plugins are optional community plugins; install
+them only if you want the extra headroom. Do not run two always-on overclock
+plugins (for example PSVshell and LOLIcon) together; `path_oc` is designed to
+coexist with PSVshell. Overclocking raises heat and battery use.
 
 The canonical plugin table, installation notes and measured memory limits live in
 [`PLUGINS.txt`](PLUGINS.txt). The app copies that exact file from the VPK into
