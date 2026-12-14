@@ -6,7 +6,7 @@ set(CMAKE_C_FLAGS_RELEASE "-O2 -ffast-math -g0 -ffunction-sections -fdata-sectio
 
 set(VITA_APP_NAME "Interspecies Cave")
 set(VITA_TITLEID  "UDONGCAVE")
-set(VITA_VERSION  "01.03")
+set(VITA_VERSION  "01.04")
 
 include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 

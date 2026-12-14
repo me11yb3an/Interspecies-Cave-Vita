@@ -28,6 +28,12 @@ void pack_set_diag(int on) { (void)on; }
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_NO_STDIO
+/* The Vita's Cortex-A9 has NEON and the toolchain targets armv7-a+simd.  The
+ * NEON PNG filter loops decode the same pixels faster; no format or filtering
+ * change. */
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#define STBI_NEON
+#endif
 #include "stb_image.h"
 
 static unsigned int rd_u32(const unsigned char **p, const unsigned char *end, int *ok)
@@ -608,6 +614,91 @@ typedef struct {
     unsigned int off, len, area;
 } TexSheet;
 
+/* ---- stage sheet decode pool -------------------------------------------
+ * A stage pack is 5-11 MiB of PNG that decodes to 68 MiB of RGBA, and the
+ * decode is the longest part of a stage load on the physical Vita.  Two
+ * workers decode the next sheets into RAM while the render thread uploads the
+ * current one.  The pixels, texture indices and largest-first upload order are
+ * unchanged.  The in-flight decoded sheets are capped at 24 MiB, so the two
+ * largest Stage 2 sheets (10.34 and 9.71 MiB) decode together and a third
+ * waits until the render thread frees one.  If the threads cannot start,
+ * upload_sheets() falls back to its serial loop. */
+#define STAGE_DEC_WORKERS 2
+#define STAGE_DEC_BUDGET (24ull * 1024ull * 1024ull)
+
+typedef struct {
+    const unsigned char *data;
+    const TexSheet *sheet;
+    const unsigned int *torder;
+    unsigned int ntex;
+    unsigned int next;
+    unsigned long long inflight;
+    unsigned long long budget;
+    int stop;
+    SceUID lock;
+    int job[STAGE_DEC_WORKERS];
+    unsigned char *pix[STAGE_DEC_WORKERS];
+    int w[STAGE_DEC_WORKERS];
+    int h[STAGE_DEC_WORKERS];
+    int done[STAGE_DEC_WORKERS];
+    int ok[STAGE_DEC_WORKERS];
+} StageDecode;
+
+static StageDecode g_stage_dec;
+
+static int stage_dec_main(SceSize args, void *argp)
+{
+    StageDecode *d = &g_stage_dec;
+    (void)args;
+    (void)argp;
+    for (;;) {
+        int slot = -1;
+        unsigned int k = 0;
+        sceKernelLockMutex(d->lock, 1, NULL);
+        if (d->stop) {
+            sceKernelUnlockMutex(d->lock, 1);
+            break;
+        }
+        for (int i = 0; i < STAGE_DEC_WORKERS; i++) {
+            if (d->job[i] < 0) { slot = i; break; }
+        }
+        if (slot >= 0 && d->next < d->ntex) {
+            unsigned int ti = d->torder[d->next];
+            unsigned long long bytes =
+                (unsigned long long)d->sheet[ti].area * 4ull;
+            if (d->inflight == 0 || d->inflight + bytes <= d->budget) {
+                k = d->next++;
+                d->inflight += bytes;
+                d->job[slot] = (int)k;
+                d->done[slot] = 0;
+                d->ok[slot] = 0;
+            } else {
+                slot = -1;
+            }
+        } else {
+            slot = -1;
+        }
+        sceKernelUnlockMutex(d->lock, 1);
+        if (slot < 0) {
+            sceKernelDelayThread(1000);
+            continue;
+        }
+        unsigned int ti = d->torder[k];
+        int iw = 0, ih = 0, comp = 0;
+        unsigned char *pix = stbi_load_from_memory(
+            d->data + d->sheet[ti].off, (int)d->sheet[ti].len,
+            &iw, &ih, &comp, 4);
+        sceKernelLockMutex(d->lock, 1, NULL);
+        d->pix[slot] = pix;
+        d->w[slot] = iw;
+        d->h[slot] = ih;
+        d->ok[slot] = pix != NULL && iw > 0 && ih > 0;
+        d->done[slot] = 1;
+        sceKernelUnlockMutex(d->lock, 1);
+    }
+    return 0;
+}
+
 /* The pack stores these tables as raw float runs straight after the PNG
  * blobs, so their address inside s->data is aligned only by luck: Stage 1
  * happens to land on a 4-byte boundary, Stage 2 lands three bytes off and its
@@ -670,6 +761,124 @@ static int upload_sheets(Stage *s, const unsigned char **pp,
             j--;
         }
         torder[j] = key;
+    }
+    /* Decode on two workers while the render thread uploads.  The serial loop
+     * below stays as the fallback when the threads cannot start. */
+    if (ntex > 1) {
+        StageDecode *d = &g_stage_dec;
+        memset(d, 0, sizeof(*d));
+        d->data = s->data;
+        d->sheet = sheet;
+        d->torder = torder;
+        d->ntex = ntex;
+        d->budget = STAGE_DEC_BUDGET;
+        d->lock = sceKernelCreateMutex("udonge_stage_dec", 0, 0, NULL);
+        if (d->lock >= 0) {
+            SceUID th[STAGE_DEC_WORKERS];
+            int started = 0;
+            for (int i = 0; i < STAGE_DEC_WORKERS; i++) {
+                d->job[i] = -1;
+                th[i] = -1;
+            }
+            for (int i = 0; i < STAGE_DEC_WORKERS; i++) {
+                th[i] = sceKernelCreateThread("udonge_stage_dec",
+                                              stage_dec_main, 0x10000100,
+                                              0x8000, 0,
+                                              SCE_KERNEL_CPU_MASK_USER_ALL,
+                                              NULL);
+                if (th[i] < 0) break;
+                if (sceKernelStartThread(th[i], 0, NULL) < 0) {
+                    sceKernelDeleteThread(th[i]);
+                    th[i] = -1;
+                    break;
+                }
+                started++;
+            }
+            if (started == STAGE_DEC_WORKERS) {
+                int all = 1;
+                for (unsigned int k = 0; k < ntex && all; k++) {
+                    int slot = -1;
+                    for (;;) {
+                        sceKernelLockMutex(d->lock, 1, NULL);
+                        for (int i = 0; i < STAGE_DEC_WORKERS; i++) {
+                            if (d->job[i] == (int)k && d->done[i]) {
+                                slot = i;
+                                break;
+                            }
+                        }
+                        sceKernelUnlockMutex(d->lock, 1);
+                        if (slot >= 0) break;
+                        sceKernelDelayThread(1000);
+                    }
+                    sceKernelLockMutex(d->lock, 1, NULL);
+                    unsigned char *pix = d->pix[slot];
+                    int iw = d->w[slot], ih = d->h[slot];
+                    int good = d->ok[slot];
+                    d->pix[slot] = NULL;
+                    sceKernelUnlockMutex(d->lock, 1);
+                    unsigned int i = torder[k];
+                    unsigned long long bytes =
+                        (unsigned long long)sheet[i].area * 4ull;
+                    if (g_pack_diag)
+                        pack_diag("sheet %u/%u: tex %u blob=%u area=%u",
+                                  k, ntex, i, sheet[i].len, sheet[i].area);
+                    int uploaded = 0;
+                    if (good) {
+                        if (g_pack_diag)
+                            pack_diag("tex %u: decoded %dx%d", i, iw, ih);
+                        uploaded = upload_texture(&s->tex[i], iw, ih, pix);
+                    }
+                    if (pix) stbi_image_free(pix);
+                    /* Hold the slot until the upload is done, so the budget
+                     * counts the render thread's sheet too. */
+                    sceKernelLockMutex(d->lock, 1, NULL);
+                    d->inflight -= bytes;
+                    d->job[slot] = -1;
+                    sceKernelUnlockMutex(d->lock, 1);
+                    if (!uploaded) {
+                        all = 0;
+                        break;
+                    }
+                }
+                sceKernelLockMutex(d->lock, 1, NULL);
+                d->stop = 1;
+                sceKernelUnlockMutex(d->lock, 1);
+                for (int i = 0; i < started; i++) {
+                    sceKernelWaitThreadEnd(th[i], NULL, NULL);
+                    sceKernelDeleteThread(th[i]);
+                }
+                for (int i = 0; i < STAGE_DEC_WORKERS; i++) {
+                    if (d->pix[i]) {
+                        stbi_image_free(d->pix[i]);
+                        d->pix[i] = NULL;
+                    }
+                }
+                sceKernelDeleteMutex(d->lock);
+                d->lock = -1;
+                if (all) {
+                    *pp = p;
+                    rc = 1;
+                }
+                goto done;
+            }
+            /* Thread creation failed: stop any worker that did start and use
+             * the serial loop. */
+            sceKernelLockMutex(d->lock, 1, NULL);
+            d->stop = 1;
+            sceKernelUnlockMutex(d->lock, 1);
+            for (int i = 0; i < started; i++) {
+                sceKernelWaitThreadEnd(th[i], NULL, NULL);
+                sceKernelDeleteThread(th[i]);
+            }
+            for (int i = 0; i < STAGE_DEC_WORKERS; i++) {
+                if (d->pix[i]) {
+                    stbi_image_free(d->pix[i]);
+                    d->pix[i] = NULL;
+                }
+            }
+            sceKernelDeleteMutex(d->lock);
+            d->lock = -1;
+        }
     }
     for (unsigned int k = 0; k < ntex; k++) {
         unsigned int i = torder[k];

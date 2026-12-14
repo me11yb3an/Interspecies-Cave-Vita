@@ -43,6 +43,10 @@ static float g_ppu = PPU_BASE;
  * the feet.  The port's movement body is an AABB, so use the raised bottom
  * while running; otherwise every 2-6 cm walkway lip becomes a wall. */
 #define PL_RUN_BODY_BOTTOM 0.1f
+/* PC Player/BodyCollider is a hexagon: the centre bottom is at the feet and
+ * both side corners are 0.20 above it.  A flat AABB catches the uphill corner
+ * on a ramp, so a sliding body uses the authored corner height. */
+#define PL_SLIDE_BODY_BOTTOM 0.20f
 /* Fake Udonge's authored H pair canvas: 242x152 at 100 PPU. */
 #define FAKE_H_W 2.42f
 #define FAKE_H_H 1.52f
@@ -71,6 +75,8 @@ static float g_ppu = PPU_BASE;
 /* TatieImage's 513-wide rect starts at -120.8 and its visible art ends near
  * x=392.  Escape gauges must not be drawn under that closeup. */
 #define HUD_TATIE_GAUGE_CLEAR_X 400.0f
+/* Owner-requested nudge from the PC root height for the Vita composition. */
+#define ESCAPE_GAUGE_DROP 12.0f
 /* AnimePlayer.Saimin maps to udonge_H_saimin: 8 frames at 10 fps. */
 #define SAIMIN_CLIP_LEN 0.8f
 /* GameUIView anchored (-31,0) at anchor x=.532 of the 960-wide canvas puts
@@ -96,6 +102,7 @@ static float g_ppu = PPU_BASE;
 #define E7_CORE_DX 0.098f
 #define E7_CORE_DY (-0.853f)
 #define E7_CORE_STEP 1.134f
+#define E7_CORE_HP 120  /* owner request: double the authored 60 HP core */
 #define ENEMY_WALK_GROUND_PROBE 0.08f  /* keep horizontal probes off the floor cell */
 /* Boss3View serialized bossMoveXLeft/Right/YTop/YBtm are children of the
  * boss root.  State_Boss3_Float reads their world positions after the 1 s
@@ -257,7 +264,7 @@ typedef struct {
     int id;
     float x, y, vx, vy;
     int hp, maxhp;
-    int core_count;    /* Enemy7: 1 or 2 separately damageable 60 HP weakpoints */
+    int core_count;    /* Enemy7: 1 or 2 separately damageable 120 HP weakpoints */
     int core_hp[2];
     int core_alive[2];
     float core_flash_t[2]; /* per-weakpoint red hit reaction */
@@ -291,7 +298,8 @@ typedef struct {
     int spawn_cd;
     int jump_frames;
     int gameover;
-    int variant;        /* web 1/2/3; spider 1=StartFallFlg, 2=requested hopper */
+    int variant;        /* web 1/2/3; spider 1=StartFallFlg, 2=point-foot hopper */
+    int spider_hop;     /* Stage 2: all small spiders use the opening hop */
     float base_y;       /* boss1 arm: authored Y before the sine bob */
     float hit_flash_t;  /* 0.14 s red hit glow, visual only */
     float death_t;      /* remaining corpse/break animation time */
@@ -487,6 +495,8 @@ static struct {
     float pstate_t;
     int pshot_i, p_muzzle_done, p_hit_done;
     int jump_frames;
+    int jump_floor_skip;  /* ground jump rising: ignore the floor box */
+    float jump_start_y;
     int damage_t;
     int zamen_flame;     /* PC PlayerStateBase._zamenFlame, starts at 60 */
     int zamen_pstate;    /* state object that owns the current timer */
@@ -2754,12 +2764,22 @@ static void load_ui_effects(void)
     ui_effect_sheet_ptrs(t);
     /* Load Stage3's white atlas_big_modular first: it is the material for
      * both shard systems in UdonPopEffect, and loading it last could leave
-     * the burst on the purple fallback atlas when the pool was fragmented. */
-    ui_file(UI_EFFECT_FILES[7], t[7]);
-    G.ui_effect_red_ok = ui_file(UI_EFFECT_FILES[0], t[0]);
+     * the burst on the purple fallback atlas when the pool was fragmented.
+     * The rest go largest first.  The 4 MiB intro_purple sheet used to load
+     * after three smaller sheets and took 3037 ms on Vita3K because the pool
+     * had no whole 4 MiB block left; loading it second keeps the big block. */
+    static const int order[UI_EFFECT_SHEETS] = {7, 3, 0, 1, 2, 6, 4, 5};
     G.ui_effect_ok = 1;
-    for (int i = 1; i <= 6; i++)
-        if (!ui_file(UI_EFFECT_FILES[i], t[i])) G.ui_effect_ok = 0;
+    G.ui_effect_red_ok = 0;
+    for (int k = 0; k < UI_EFFECT_SHEETS; k++) {
+        int i = order[k];
+        unsigned int t0 = sceKernelGetProcessTimeLow();
+        int ok = ui_file(UI_EFFECT_FILES[i], t[i]);
+        npc_diag("ui effect %s: %u ms", UI_EFFECT_FILES[i],
+                 (sceKernelGetProcessTimeLow() - t0) / 1000);
+        if (i == 0) G.ui_effect_red_ok = ok;
+        else if (i >= 1 && i <= 6 && !ok) G.ui_effect_ok = 0;
+    }
 }
 
 static void load_ui_assets(void)
@@ -2945,12 +2965,8 @@ static void load_ui_assets(void)
                      ui_file("option_audio.png", &G.ui_opt_audio) &&
                      ui_file("option_back.png", &G.ui_opt_back) &&
                      ui_file("option_bgm.png", &G.ui_opt_bgm) &&
-                     ui_file("option_se.png", &G.ui_opt_se);
-    /* The converter names this card option_keyconfig_vita.png.  Keep the old
-     * name as a fallback for data folders made before that rename. */
-    if (!ui_file("option_keyconfig_vita.png", &G.ui_opt_keybox))
-        ui_file("option_keyconfig.png", &G.ui_opt_keybox);
-    G.ui_option_ok = G.ui_option_ok && G.ui_opt_keybox.tex != 0;
+                     ui_file("option_se.png", &G.ui_opt_se) &&
+                     ui_file("option_keyconfig.png", &G.ui_opt_keybox);
     /* Optional so an older data folder still gets the rest of Options. */
     ui_file("option_gallery_unlock.png", &G.ui_opt_gallery_unlock);
     ui_file("option_gallery_lock.png", &G.ui_opt_gallery_lock);
@@ -3128,12 +3144,15 @@ static const EnemyStat *stat_for(int id)
 }
 
 /* The three authored boss records have 225 HP.  The owner asked for 30% more:
- * 225 * 130% = 292.5, rounded to the nearest whole HP (293).  Non-boss
- * enemies keep their authored HP unchanged. */
-static int enemy_hp_with_boss_bonus(int hp, int boss)
+ * 225 * 130% = 292.5, rounded to the nearest whole HP (293).  The Stage 3
+ * final boss gets a second owner request of 20% more: 293 * 120% = 351.6,
+ * rounded to 352.  Non-boss enemies keep their authored HP. */
+static int enemy_hp_with_boss_bonus(int hp, int boss, int id)
 {
     if (!boss) return hp;
-    return (hp * 13 + 5) / 10;
+    int total = (hp * 13 + 5) / 10;
+    if (id == 14) total = (total * 12 + 5) / 10;
+    return total;
 }
 
 static int default_gameover_for(int id)
@@ -3535,6 +3554,7 @@ static void title_music(void)
 }
 
 static void load_stage(int idx);
+static int stage1_room_at(float x, float y);
 static void update_camera(float dt);
 static void settle_player_on_floor(float max_drop, float max_lift);
 static void ground_static_enemies(void);
@@ -4474,6 +4494,9 @@ static float boss2_hobaku_scale(float age)
 static void spawn_bullet_ex(float x, float y, float vx, float vy, int friendly, int dmg,
                             int kind, float gravity, int owner)
 {
+    /* A capture compacts the bullet list while update_bullets still owns the
+     * current shot.  Never let a negative count write before the array. */
+    if (G.nbullets < 0) G.nbullets = 0;
     if (G.nbullets >= MAX_BULLETS) return;
     Bullet *b = &G.bullets[G.nbullets++];
     b->x = x; b->y = y; b->vx = vx; b->vy = vy;
@@ -4622,6 +4645,25 @@ static void stage_warmup_present(void)
 #endif
 }
 
+/* The Stage 2 boss room must contain one giant spider.  A repeated stage
+ * spawn or a trigger overlap must not leave a second id-12 boss active in the
+ * arena or in its capture, so keep the first slot and retire extras before
+ * any boss-intro activation runs. */
+static void stage_dedupe_boss12(int idx)
+{
+    int boss12 = -1;
+    for (int i = 0; i < G.nenemies; i++) {
+        Enemy *e = &G.enemies[i];
+        if (e->id != 12) continue;
+        if (boss12 < 0) { boss12 = i; continue; }
+        e->active = 0;
+        e->dead = 1;
+        e->death_t = 0.0f;
+        e->boss = 0;
+        npc_diag("stage %d: duplicate boss 12 removed slot=%d", idx, i);
+    }
+}
+
 static void load_stage(int idx)
 {
     int reuse_stage = g_reuse_stage_on_load && G.loaded && G.stage_index == idx;
@@ -4682,10 +4724,20 @@ static void load_stage(int idx)
     G.fake_h_count = 0;
     if (G.hfake_loaded) { pack_stream_close(&G.hfake); G.hfake_loaded = 0; }
     /* Flush deleted menu art, the old stage and the old NPC banks together so
-     * vitaGL can reuse those blocks for the incoming stage. */
+     * vitaGL can reuse those blocks for the incoming stage.  When the caller
+     * has already raised a full cover (the stage-select start, the game-over
+     * continue and the stage-to-stage move), paint it black before the
+     * blocking pack load: otherwise the last presented frame stays on screen
+     * for the whole load and the player sees the stage-select hub ghosted
+     * behind it. */
+    if (G.fade_state == 1 && G.fade_t >= G.fade_dur - 0.001f) {
+        gfx_frame_begin();
+        gfx_rect(0, 0, VIEW_W, VIEW_H, 0, 0, 0, 255);
+    }
     vglSwapBuffers(GL_TRUE);
     npc_diag_mem("after delete flush");
     npc_diag("load_stage %d: delete flush done, loading pack", idx);
+    unsigned int t_pack = sceKernelGetProcessTimeLow();
     int stage_loaded = 1;
     if (reuse_stage) {
         npc_diag("load_stage %d: reusing resident stage", idx);
@@ -4694,6 +4746,8 @@ static void load_stage(int idx)
         stage_loaded = pack_load(&G.stage, stage_file(idx));
         pack_set_diag(0);
     }
+    npc_diag("load_stage %d: pack load %u ms", idx,
+             (sceKernelGetProcessTimeLow() - t_pack) / 1000);
     if (!stage_loaded) {
         dbg_log("stage %d pack_load FAILED", idx);
         npc_diag_mem("load_stage FAILED");
@@ -4784,6 +4838,7 @@ static void load_stage(int idx)
     G.pshot_i = 0;
     G.p_muzzle_done = G.p_hit_done = 0;
     G.jump_frames = 0;
+    G.jump_floor_skip = 0;
     G.damage_t = 0;
     G.saimin_t = 0;
     G.saimin_presses = 0;
@@ -4898,7 +4953,12 @@ static void load_stage(int idx)
             e->id = sp->eid;
             e->x = sp->x;
             e->y = sp->y;
-            e->maxhp = e->hp = enemy_hp_with_boss_bonus(st->hp, st->boss);
+            e->maxhp = e->hp = enemy_hp_with_boss_bonus(st->hp, st->boss, sp->eid);
+            if (sp->eid == 9) {
+                /* Owner asked for double the authored 75 HP red slime. */
+                e->maxhp *= 2;
+                e->hp *= 2;
+            }
             e->boss = st->boss;
             e->active = e->boss ? 0 : 1;
             e->gameover = st->gameover ? st->gameover : default_gameover_for(sp->eid);
@@ -4921,19 +4981,19 @@ static void load_stage(int idx)
                 e->h = 1.52f;
             }
             if (e->id == 7) {
-                /* Enemy7's body is invulnerable.  Enemy7_1 has two authored
-                 * 60 HP cores; the other two posts have one.  Keep each core
-                 * as its own target instead of fusing the prefab into one
-                 * 120 HP body. */
+                /* Enemy7's body is invulnerable.  Enemy7_1 has two cores and
+                 * the other two posts have one.  The owner asked for double
+                 * the authored 60 HP core: 120 HP each.  Keep each core as
+                 * its own target. */
                 e->core_count = (fabsf(e->x - 118.370f) < 0.30f) ? 2 : 1;
                 /* Enemy7_2 (the middle post) is the only prefab with
                  * coreMoveFlg set; State_Enemy7_Stand bobs its core 1. */
                 e->core_move = (fabsf(e->x - 61.280f) < 0.30f);
                 for (int ci = 0; ci < 2; ci++) {
-                    e->core_hp[ci] = 60;
+                    e->core_hp[ci] = E7_CORE_HP;
                     e->core_alive[ci] = ci < e->core_count;
                 }
-                e->maxhp = e->hp = 60 * e->core_count;
+                e->maxhp = e->hp = E7_CORE_HP * e->core_count;
                 e->w = 1.42f;
                 e->h = 3.95f;
                 e->spawn_cd = 120;   /* Enemy7View.shotFlame */
@@ -4958,10 +5018,10 @@ static void load_stage(int idx)
              * below the walkway rim over the egg pit, and x87.660 rests almost
              * flush with its web.  Ground spiders enter State_Spider_wait at
              * once; hanging spiders stay on their HingeJoint2D until the
-             * playerSearchFall trigger drops them.  The first ground spider
-             * at x-9.150 and the x74.730 spider by the second WhiteMon/
-             * checkpoint are the scoped hoppers.  The x61.670 ground spider
-             * keeps the authored walk and drop behavior. */
+             * playerSearchFall trigger drops them.  Every small spider uses
+             * the beginning spider's hop once it is on the ground; a hanging
+             * spider still waits for its own drop trigger.  The two original
+             * point-foot hoppers at x-9.150 and x74.730 keep variant 2. */
             if (e->id == 11) {
                 static const float hang_x[] = {
                     8.750f, 16.800f, 45.994f, 58.170f, 87.660f
@@ -4975,6 +5035,7 @@ static void load_stage(int idx)
                 }
                 if (fabsf(e->x - 74.730f) < 0.20f ||
                     fabsf(e->x + 9.150f) < 0.20f) e->variant = 2;
+                e->spider_hop = 1;
             }
             /* The converter stores the sprite centre (from the authored
              * pivot), which is what hitboxes, AI and draw_enemies use. */
@@ -5109,16 +5170,37 @@ static void load_stage(int idx)
         cam_room_r = br->x + br->w * 0.5f;
         cam_room_b = br->y - br->h * 0.5f;
         cam_room_t = br->y + br->h * 0.5f;
+    } else if (idx == 0) {
+        /* Stage 1's ProCamera2DRooms has TransitionDuration=0.  Enter the
+         * spawn room here, before the first update, so the camera starts at
+         * the room-clamped position instead of snapping to it on frame 1. */
+        int room = stage1_room_at(G.px, G.py - PL_HH);
+        if (room >= 0) {
+            const CamRoom *r = &STAGE1_ROOMS[room];
+            cam_room = room;
+            cam_room_bounds = 1;
+            cam_room_l = r->x - r->w * 0.5f;
+            cam_room_r = r->x + r->w * 0.5f;
+            cam_room_b = r->y - r->h * 0.5f;
+            cam_room_t = r->y + r->h * 0.5f;
+        }
     }
     G.cam_look_x = 0.0f;
     G.cam_look_y = 0.0f;
+    if (idx == 0) {
+        /* Stage 1's CameraTargetView starts at the settled standing lead
+         * instead of panning there after the load.  The spawn is on the
+         * floor and faces right, so the settled lead is (+0.8, +0.8). */
+        G.cam_look_x = (G.facing > 0) ? 0.8f : -0.8f;
+        G.cam_look_y = 0.8f;
+    }
     {
         float halfw = VIEW_W / (2.0f * PPU);
         float halfh = VIEW_H / (2.0f * PPU);
-        float tx = G.px, ty = G.py + 0.4f;
+        float tx = G.px + G.cam_look_x;
+        float ty = G.py - PL_HH + G.cam_look_y;
         /* ProCamera2D.CenterTargetOnStart centres CameraTargets[0].  In the
          * boss scenes that is the Player root (feet), not the sprite centre. */
-        if (idx >= 3) ty = G.py - PL_HH;
         if (cam_room_bounds) {
             if (cam_room_r - cam_room_l > 2 * halfw)
                 tx = fmaxf(cam_room_l + halfw, fminf(cam_room_r - halfw, tx));
@@ -5179,6 +5261,7 @@ static void load_stage(int idx)
     }
     npc_diag("stage %d: spawn pass done enemies=%d props=%d", idx,
              G.nenemies, G.nprops);
+    stage_dedupe_boss12(idx);
     /* All scenery and spawns are final here; open every native monster bank
      * once so nothing is uploaded during movement. */
     preload_stage_npcs();
@@ -5226,6 +5309,7 @@ static void rescue_down_player(void)
     G.on_ground = 0;
     G.jumps = 1;
     G.jump_frames = 0;
+    G.jump_floor_skip = 0;
     G.gauge_key_side = 0;
     G.down_anim = 0;
     G.damage_anim = 0;
@@ -5653,7 +5737,6 @@ static int player_in_hypnosis_cover(void);
 static int boss3_flash_hits_player(const Enemy *e);
 static int enemy_uses_world_capture(int id);
 static float enemy_foot_offset(const Enemy *e);
-static float fake_udonge_walkway_top(float x, float feet);
 static void capture_begin_ground(Enemy *e);
 static void capture_settle_ground(Enemy *e, float dt);
 
@@ -5839,17 +5922,6 @@ static float fake_h_last_w = FAKE_H_W;
 static float fake_h_last_h = FAKE_H_H;
 static int fake_h_have_frame;
 
-/* The fake clone may only start its capture from the player walkway.  A
- * raised backdrop ledge is not the walkway, and neither body may be in the
- * air when the scene starts. */
-static int fake_udonge_on_walkway(const Enemy *e)
-{
-    if (!e || !e->on_ground) return 0;
-    float feet = e->y - enemy_foot_offset(e);
-    float floor = fake_udonge_walkway_top(e->x, feet);
-    return floor > -10000.0f && fabsf(feet - floor) <= 0.06f;
-}
-
 static void start_fake_h(int ei, int saimin_ctx)
 {
     if (G.h_active || G.state != ST_PLAY) return;
@@ -5862,10 +5934,6 @@ static void start_fake_h(int ei, int saimin_ctx)
     if (G.saimin_t <= 0 && (G.invuln > 0 || G.damage_t > 0)) return;
     Enemy *e = &G.enemies[ei];
     if (e->dead || e->hp <= 0 || !e->active || e->id != 13) return;
-    /* Do not start the hypnosis capture while either body is in the air or
-     * the clone is on a raised ledge.  Let the clone fall to the player
-     * walkway first; the next grounded contact can start the same capture. */
-    if (!G.on_ground || !fake_udonge_on_walkway(e)) return;
 
     int mode;
     if (saimin_ctx) {
@@ -6845,6 +6913,31 @@ static float player_support_top_at_foot(float x, float feet,
                               feet, max_lift, max_drop);
 }
 
+/* PC support is the 0.010-wide GroundCol under the centre.  The Vita body is
+ * an AABB, so a falling body can catch the side of a ledge while that narrow
+ * point is over air.  This body-width query is used only as a fallback when
+ * the point query finds no floor: it lands her on the ledge she is already
+ * touching, instead of leaving her in PS_JUMP until she jumps free. */
+static float player_body_floor_top(float feet, float max_lift, float max_drop)
+{
+    /* A narrow foreground ramp can have a hole in the wide span query even
+     * while the centre (PC GroundCol) is on the surface.  Sample across the
+     * body so the uphill edge is found instead of returning no floor. */
+    float best = -10000.0f;
+    for (int i = 0; i <= 4; i++) {
+        float x = G.px - PL_HW + (2.0f * PL_HW) * (float)i / 4.0f;
+        float top = player_support_top(x - 0.025f, x + 0.025f, feet,
+                                       max_lift, max_drop);
+        if (top > best) best = top;
+    }
+    return best;
+}
+
+/* Stage 3's authored hand-block ledges are taller than a knee: the pictured
+ * trench exits over a 0.92 block and the block faces reach about 1.22.  Keep
+ * the walk and ledge-catch limits together so they cannot drift apart. */
+#define STAGE3_LEDGE_STEP 1.25f
+
 /* Capture pair grounding (owner-requested; deliberately deviates from PC
  * FuckStart, which copies the captor's FuckingCameraPostion every frame with
  * no floor test).
@@ -6869,8 +6962,6 @@ static float player_support_top_at_foot(float x, float feet,
  * walkway -12.892, raw -13.660); the player falls onto the lip, not the cave
  * floor.  The foreground may lift the feet by the capture tolerance, exactly
  * like the player's own step-up support. */
-static float fake_udonge_walkway_top(float x, float feet);
-
 static float capture_floor_at(float x, float feet)
 {
     float x0 = x - PL_HW, x1 = x + PL_HW;
@@ -6885,20 +6976,11 @@ static float capture_floor_at(float x, float feet)
     return floor;
 }
 
-static float capture_floor_for(const Enemy *e, float x, float feet)
-{
-    /* Stage 3's fake Udonge pop points sit above raised backdrop ledges.
-     * Use the same foreground walkway query as the clone's own landing so a
-     * hypnosis grab settles on the player walkway, not on the raised art. */
-    return (e->id == 13) ? fake_udonge_walkway_top(x, feet)
-                         : capture_floor_at(x, feet);
-}
-
 static float capture_ground_root_y(const Enemy *e)
 {
     if (!G.loaded) return -100000.0f;
     float feet = G.py - PL_HH;
-    float floor = capture_floor_for(e, G.px, feet);
+    float floor = capture_floor_at(G.px, feet);
     if (floor <= -10000.0f) {
         /* The player can straddle a one-column collider seam.  Probe the
          * nearby walkable columns (same fallback ground_static_enemies uses)
@@ -6907,7 +6989,7 @@ static float capture_ground_root_y(const Enemy *e)
         static const float dxs[] = {-1.2f, -0.8f, -0.4f, 0.4f, 0.8f, 1.2f};
         float best_d = 1e9f;
         for (int k = 0; k < 6; k++) {
-            float fl = capture_floor_for(e, G.px + dxs[k], feet);
+            float fl = capture_floor_at(G.px + dxs[k], feet);
             float d = fabsf(fl - feet);
             if (fl > -10000.0f && d < best_d) { best_d = d; floor = fl; }
         }
@@ -7091,7 +7173,10 @@ static float player_slope_follow_drop_step(float step, float flat_drop);
  * query.  Props, webs and Enemy7 walls stay full-height barriers. */
 static int player_move_body_blocked(float x, float feet, int running)
 {
-    float bottom = running ? PL_RUN_BODY_BOTTOM : 0.0f;
+    /* A sliding body uses the PC hexagon's raised side corners, so a ramp
+     * under the feet cannot block the horizontal slide. */
+    float bottom = G.suberu_t > 0 ? PL_SLIDE_BODY_BOTTOM :
+                   (running ? PL_RUN_BODY_BOTTOM : 0.0f);
     float top = feet + PL_HH * 2.0f;
     if (pack_aabb_solid_oneway(&G.stage, x - PL_HW, feet + bottom,
                                x + PL_HW, top, 1))
@@ -7110,30 +7195,11 @@ static int player_move_body_blocked(float x, float feet, int running)
     return 0;
 }
 
-/* Rigidbody2D resolves a body that overlaps a wall by pushing it out along
- * the nearest free side.  The port's axis-separated move can leave the player
- * embedded in a ledge face after a fall, where both horizontal directions are
- * blocked.  Push her to the nearest free side before the next move. */
-static void player_depenetrate_x(void)
-{
-    float feet = G.py - PL_HH;
-    if (!player_move_body_blocked(G.px, feet, 0)) return;
-    for (float off = 0.02f; off <= PL_HW * 2.0f + 0.02f; off += 0.02f) {
-        if (!player_move_body_blocked(G.px - off, feet, 0)) {
-            G.px -= off;
-            return;
-        }
-        if (!player_move_body_blocked(G.px + off, feet, 0)) {
-            G.px += off;
-            return;
-        }
-    }
-}
-
 static void player_move(float dx, float dy)
 {
     int running = (G.pstate == PS_RUN && G.on_ground &&
                    !G.crouch && !G.down);
+    int sliding = G.suberu_t > 0;
     /* Vertical collision still uses the full body box. */
     #define PROP_SOLID(x0, y0, x1, y1) ({                                      \
         int _hit = 0;                                                          \
@@ -7156,10 +7222,52 @@ static void player_move(float dx, float dy)
     float nx = G.px + dx;
     if (!player_move_body_blocked(nx, G.py - PL_HH, running)) {
         G.px = nx;
+    } else if (G.on_ground && !sliding) {
+        float max_step = (G.stage_index == 1) ? 0.60f :
+                         (G.stage_index == 2) ? STAGE3_LEDGE_STEP : 0.45f;
+        /* Use the authored block limit for all Stage 3 grounded movement, not
+         * only running, so walking into those faces cannot catch her. */
+        float max_rise = (G.stage_index == 1) ? 0.55f :
+                         (G.stage_index == 2) ? STAGE3_LEDGE_STEP : 0.24f;
+        for (float s = 0.02f; s <= max_step; s += 0.02f) {
+            if (!player_move_body_blocked(nx, G.py - PL_HH + s, running)) {
+                /* Only climb a surface that is actually under the new
+                 * position.  The old loop moved her up by the clearance
+                 * amount without checking what was there, so a steep stair
+                 * could lift her 0.3-0.4 in one frame and then let the floor
+                 * stick move her again.  Stage 2's v5 walkway can sit up to
+                 * ~0.47 below the authored step at x68; that is a walk-over,
+                 * not a jump.  Stage 3's authored lips reach ~0.4, so it
+                 * uses the same 0.45 limit; other stages keep the old
+                 * knee-height limit. */
+                /* A lip can sit under the body edge while the centre is
+                 * still over the lower floor.  While running, query the
+                 * whole body span at the raised body bottom so the step-up
+                 * finds that lip instead of leaving her straddling it. */
+                float target = running
+                    ? player_support_top(nx - PL_HW, nx + PL_HW,
+                                         G.py - PL_HH + s + PL_RUN_BODY_BOTTOM,
+                                         PL_RUN_BODY_BOTTOM, 0.12f)
+                    : player_support_top_at_foot(nx, G.py - PL_HH + s,
+                                                 0.02f, 0.12f);
+                float rise = target - (G.py - PL_HH);
+                if (target > -10000.0f && rise >= -0.02f && rise <= max_rise) {
+                    G.px = nx;
+                    G.py = target + PL_HH;
+                    G.pvy = 0.0f;
+                    G.on_ground = 1;
+                    kept_floor = 1;
+                }
+                break;
+            }
+        }
     }
-    /* PC has no step-up: State_Pl_Move only sets Rigidbody2D velocity, and
-     * the body collider resolves the wall.  The old port-only step-up lifted
-     * her up a ledge face and held her there. */
+    /* A wall stops a slide; PC's solid body has no walk-up step.  Without
+     * this the slope term keeps adding speed while the body is blocked, so
+     * the next release of the wall fires her away at the 13 u/s cap. */
+    if (sliding && !kept_floor && fabsf(G.px - old_x) < 1e-6f &&
+        fabsf(dx) > 1e-6f)
+        G.pvx = 0.0f;
     /* While already supported, follow the surface under the new feet.
      * This is what makes ramps and one-way platforms walkable instead of
      * flickering between grounded and falling.  player_support_top uses the
@@ -7200,14 +7308,29 @@ static void player_move(float dx, float dy)
             }
         }
     }
-    /* vertical.  Downward movement uses the narrow foot span so a wall or
-     * ledge beside the falling body cannot stop the fall and leave her hanging
-     * on its face.  Upward movement keeps the full body so a ceiling still
-     * blocks the jump. */
+    /* vertical */
     float ny = G.py + dy;
-    float vhw = (dy < 0.0f) ? PL_FOOT_HW : PL_HW;
-    int solid_hit = pack_aabb_solid(&G.stage, G.px - vhw, ny - PL_HH,
-                                    G.px + vhw, ny + PL_HH);
+    float vbottom = ny - PL_HH;
+    int solid_hit;
+    if (dy > 0.0f && G.jump_floor_skip) {
+        /* PC Player/GroundCol is the 0.010-wide floor contact; the body
+         * polygon is a trigger and is not pushed by the floor.  The port's
+         * body box is solid, so on any ramp its uphill corner used to cancel
+         * every ground jump.  While the ground jump is rising, sweep only
+         * the new head band: floor tiles under the feet cannot stop the
+         * rise, but a ceiling above the head still does.  Walls stay blocked
+         * by the horizontal body test, as before. */
+        solid_hit = pack_aabb_solid(&G.stage, G.px - PL_HW,
+                                    G.py + PL_HH, G.px + PL_HW,
+                                    ny + PL_HH);
+    } else {
+        solid_hit = pack_aabb_solid(&G.stage, G.px - PL_HW, vbottom,
+                                    G.px + PL_HW, ny + PL_HH);
+    }
+    if (dy > 0.0f && G.jump_floor_skip)
+        dbg_log("JUMPMOVE t=%.3f px=%.3f feet=%.3f vbot=%.3f solid=%d pvy=%.2f on=%d",
+                (double)G.time, (double)G.px, (double)(G.py - PL_HH),
+                (double)vbottom, solid_hit, (double)G.pvy, G.on_ground);
     float ow_top = -100000.0f;
     int ow_land = 0;
     if (dy < 0.0f && G.drop_t <= 0.0f) {
@@ -7216,10 +7339,10 @@ static void player_move(float dx, float dy)
                                    G.py - PL_HH, ny - PL_HH, &ow_top);
     }
     if (!solid_hit && !ow_land &&
-        !PROP_SOLID(G.px - vhw, ny - PL_HH, G.px + vhw, ny + PL_HH) &&
-        !WEB_SOLID(G.px - vhw, ny - PL_HH, G.px + vhw, ny + PL_HH) &&
-        !enemy7_player_wall_solid(G.px - vhw, ny - PL_HH,
-                                  G.px + vhw, ny + PL_HH)) {
+        !PROP_SOLID(G.px - PL_HW, ny - PL_HH, G.px + PL_HW, ny + PL_HH) &&
+        !WEB_SOLID(G.px - PL_HW, ny - PL_HH, G.px + PL_HW, ny + PL_HH) &&
+        !enemy7_player_wall_solid(G.px - PL_HW, ny - PL_HH,
+                                  G.px + PL_HW, ny + PL_HH)) {
         if (!(kept_floor && dy <= 0.0f)) {
             G.py = ny;
             if (dy < 0) G.on_ground = 0;
@@ -7388,16 +7511,6 @@ static float enemy_floor_top_at(const Enemy *e, float x, float feet,
     return player_floor_top(x - hw, x + hw, feet, max_lift, max_drop);
 }
 
-/* Falling enemies use the same narrow foot span as the player, so a ledge or
- * wall beside the body cannot hold them in the air. */
-static float enemy_floor_top_at_foot(const Enemy *e, float x, float feet,
-                                     float max_lift, float max_drop)
-{
-    (void)e;
-    return player_floor_top(x - PL_FOOT_HW, x + PL_FOOT_HW,
-                            feet, max_lift, max_drop);
-}
-
 /* Stage 3 lowers only the foreground player walkway.  An enemy is on that
             * walkway when its support matches the foreground line within the player's
       * 0.60-unit walkway band.  Snap it to that authored line; ledges and
@@ -7460,7 +7573,7 @@ static Enemy *spawn_enemy_at(int eid, float x, float y)
     e->id = eid;
     e->x = x;
     e->y = y;
-    e->maxhp = e->hp = enemy_hp_with_boss_bonus(st->hp, st->boss);
+    e->maxhp = e->hp = enemy_hp_with_boss_bonus(st->hp, st->boss, eid);
     e->boss = st->boss;
     e->active = 1;
     e->gameover = st->gameover ? st->gameover : default_gameover_for(eid);
@@ -7482,8 +7595,11 @@ static Enemy *spawn_enemy_at(int eid, float x, float y)
         e->vy = 4.0f;
     }
     enemy_dims(e);
-    if (eid == 7) {                   /* see load_stage: two 60 HP cores */
-        e->maxhp = e->hp = 120;
+    if (eid == 7) {                   /* runtime-spawned pillar: one 120 HP core */
+        e->core_count = 1;
+        e->core_hp[0] = E7_CORE_HP;
+        e->core_alive[0] = 1;
+        e->maxhp = e->hp = E7_CORE_HP;
         e->w = 1.42f;
         e->h = 3.95f;
     }
@@ -7612,7 +7728,7 @@ static void enemy_gravity_g(Enemy *e, float dt, float gravity)
     float foot_off = enemy_uses_walkway_floor(e->id) ? enemy_foot_offset(e) : hh;
     float feet = e->y - foot_off;
     float top = (e->vy <= 0.0f) ?
-        enemy_floor_top_at_foot(e, e->x, feet, 0.04f, 0.55f) :
+        enemy_floor_top_at(e, e->x, feet, 0.04f, 0.55f) :
         -100000.0f;
     if (top > -10000.0f) {
         /* Put the body back on the surface instead of stopping it inside the
@@ -7621,6 +7737,26 @@ static void enemy_gravity_g(Enemy *e, float dt, float gravity)
         e->y = top + foot_off;
         e->vy = 0;
         e->on_ground = 1;
+        return;
+    }
+    if (e->id == 2 && e->vy > 0.0f) {
+        /* The frog's jump force lifts it off the floor.  The generic "any
+         * body overlap is ground" fallback grounded it again on takeoff when
+         * it stood flush with the floor, which canceled the jump.  Keep the
+         * upward move and only stop at a real ceiling. */
+        /* Check only a narrow strip above the head for a real ceiling.  A
+         * full-body probe also caught a wall or the floor beside the frog and
+         * stopped the upward move, which left the frog locked to the floor. */
+        if (pack_aabb_solid(&G.stage, e->x - hw * 0.5f,
+                            ny + body_dy + hh,
+                            e->x + hw * 0.5f,
+                            ny + body_dy + hh + 0.05f)) {
+            e->vy = 0.0f;
+            e->on_ground = 0;
+        } else {
+            e->y = ny;
+            e->on_ground = 0;
+        }
         return;
     }
     /* Boss 2's jump target is the authored jump-point root.  Its tall body
@@ -7633,9 +7769,8 @@ static void enemy_gravity_g(Enemy *e, float dt, float gravity)
         e->on_ground = 0;
         return;
     }
-    float fall_hw = (e->vy <= 0.0f) ? PL_FOOT_HW : hw;
-    if (pack_aabb_solid(&G.stage, e->x - fall_hw, ny + body_dy - hh,
-                        e->x + fall_hw, ny + body_dy + hh)) {
+    if (pack_aabb_solid(&G.stage, e->x - hw, ny + body_dy - hh,
+                        e->x + hw, ny + body_dy + hh)) {
         e->vy = 0;
         e->on_ground = 1;
     } else {
@@ -7675,7 +7810,7 @@ static void enemy_gravity_walkway(Enemy *e, float dt)
          * keeps a jump or knockback returning to the same surface. */
         top = fake_udonge_walkway_top(e->x, feet);
     } else {
-        top = enemy_floor_top_at_foot(e, e->x, feet, 0.04f, 12.0f);
+        top = enemy_floor_top_at(e, e->x, feet, 0.04f, 12.0f);
     }
     if (e->id == 13 && e->on_ground && top > -10000.0f) {
         /* Match the player's continuous slope follow.  A dashing clone moves
@@ -8094,6 +8229,9 @@ static void player_hit_enemy(Enemy *e, int dmg, int knock, float sx, float sy)
 {
     if (!e || e->dead || !e->active) return;
     if (!enemy_targetable(e)) return;
+    if (e->boss)
+        npc_diag("boss hit id=%d hp=%d dmg=%d state=%d n=%d active=%d dead=%d",
+                 e->id, e->hp, dmg, G.boss_state, G.nenemies, e->active, e->dead);
     if (!enemy_has_body(e->id)) {
         /* Enemy7's invulnerable body produces no damage number and no hit
          * flash on PC; both bullet and melee paths handle its cores. */
@@ -8111,6 +8249,9 @@ static void player_hit_enemy(Enemy *e, int dmg, int knock, float sx, float sy)
     if (e->id == 13 && e->spawn_cd > 0) return;
     damage_number_spawn(sx, sy, dmg);
     e->hp -= dmg;
+    if (e->boss)
+        npc_diag("boss after dmg id=%d hp=%d state=%d n=%d",
+                 e->id, e->hp, G.boss_state, G.nenemies);
     /* State_Spider_fall.OnDamage calls CngSpiderFall: a hanging spider drops
      * when it is hit, even if the hit does not kill it. */
     if (e->id == 11 && e->variant == 1 && e->phase == 0) {
@@ -8176,6 +8317,8 @@ static void player_hit_enemy(Enemy *e, int dmg, int knock, float sx, float sy)
             G.boss_state = 3;
             G.boss_dead_t = 0.0f;
             G.boss_enemy = (int)(e - G.enemies);
+            npc_diag("boss death id=%d slot=%d n=%d loaded=%d",
+                     e->id, G.boss_enemy, G.nenemies, G.loaded);
             /* Stage1Boss shakes boss1View, not ProCamera2D (DOShakePosition
              * starts at 0.7 s and is drawn on the corpse). */
             G.shake = 0.0f;
@@ -8752,12 +8895,29 @@ static float player_slope_follow_drop(float dt, float flat_drop)
  * liquid.  The patches are the white liquid drawn on the Stage 2 texture
  * (stageG): x62.78..65.66, x66.97..70.33 and x79.33..82.47.  The WhiteMon 3
  * body at x70.426 sits on dry slope, so the second patch stops at x70.33.
- * The slope above the egg pool (x51..58) is not included. */
-static int stage2_liquid_patch(float x)
+ * The slope above the egg pool (x51..58) is not included.
+ *
+ * The x range alone also caught the dry upper routes and lower ledges that
+ * share the same x.  The stage pack puts the liquid slope at
+ * y-2.27..-3.88 in patch 1, y-5.80..-6.92 in patch 2 and y-5.25..-5.39 in
+ * patch 3.  The dry routes at the same x are the x66.97 ledges at y2.63/4.18,
+ * the x70 one-way at y-4.205, the x65.0..65.5 lower one-way at y-3.883 and
+ * the x65.66 cliff bottom at y-5.20.  The ceiling rejects the routes above
+ * the liquid; the highest-surface query rejects the ledges below it. */
+static int stage2_liquid_patch(float x, float feet)
 {
-    return (x >= 62.78f && x <= 65.66f) ||
-           (x >= 66.97f && x <= 70.33f) ||
-           (x >= 79.33f && x <= 82.47f);
+    float ceiling;
+    if (x >= 62.78f && x <= 65.66f) ceiling = -2.00f;
+    else if (x >= 66.97f && x <= 70.33f) ceiling = -4.80f;
+    else if (x >= 79.33f && x <= 82.47f) ceiling = -4.80f;
+    else return 0;
+    if (feet > ceiling) return 0;
+    /* The liquid is the highest surface under the player's head.  A lower
+     * ledge or cliff bottom at the same x is not the liquid. */
+    float top = pack_floor_top_raw(&G.stage, x - PL_FOOT_HW,
+                                   x + PL_FOOT_HW, feet + 2.0f, 2.35f);
+    if (top <= -10000.0f) return 0;
+    return fabsf(feet - top) <= 0.35f;
 }
 
 static int stage2_liquid_trigger(void)
@@ -8765,15 +8925,7 @@ static int stage2_liquid_trigger(void)
     if (G.stage_index != 1) return 0;
     if (stage2_field_overlap()) return 1;   /* egg-pool liquid only */
     if (G.py - PL_HH <= -11.6f) return 0;
-    return stage2_liquid_patch(G.px);
-}
-
-/* The Suberi material acts only on the liquid patches and in the egg-pool
- * liquid.  The rest of the final slope, the slope above the egg pool and the
- * WhiteMon body spots stay dry. */
-static int stage2_suberu_zone(void)
-{
-    return stage2_liquid_trigger();
+    return stage2_liquid_patch(G.px, G.py - PL_HH);
 }
 
 static void player_suberu_friction(float dt)
@@ -8782,15 +8934,13 @@ static void player_suberu_friction(float dt)
     /* PC keeps the Player_Suberi material on the body while SuberuFlame runs.
      * Box2D's normal impulse cancels the perpendicular gravity and the
      * tangential part (g*sin(theta), projected to x by cos(theta)) slides her
-     * downhill.  Apply it on the three WhiteMon liquid slopes only; flat
-     * ground keeps the 1.86 u/s^2 deceleration. */
+     * down every bank, not only the Stage 2 liquid.  Flat ground keeps the
+     * 1.86 u/s^2 deceleration. */
     float c = 1.0f;
-    if (stage2_suberu_zone()) {
-        float ang = player_ground_slope_rad();
-        float s = sinf(ang);
+    float ang = player_ground_slope_rad();
+    if (fabsf(ang) > 0.03f) {
         c = cosf(ang);
-        if (fabsf(ang) > 0.03f)
-            G.pvx -= GRAVITY * s * c * dt;
+        G.pvx -= GRAVITY * sinf(ang) * c * dt;
     }
     float fr = SUBERU_FRICTION_ACCEL * c * c * dt;
     if (fabsf(G.pvx) <= fr) G.pvx = 0.0f;
@@ -8878,11 +9028,40 @@ static void update_normal(const Input *in, float dt)
     G.prev_on_ground = G.on_ground;
 
     if (in->jump_pressed) {
-        if (G.on_ground) {
+        int ground_jump = G.on_ground;
+        {
+            float tf = G.py - PL_HH;
+            float tfp = player_support_top_at_foot(G.px, tf, 0.20f, 0.18f);
+            float tbp = player_body_floor_top(tf, JUMP_VEL * JUMP_VEL /
+                                              (2.0f * GRAVITY), 0.12f);
+            dbg_log("JUMP t=%.3f px=%.3f py=%.3f feet=%.3f on=%d foot=%.3f body=%.3f pvy=%.2f pst=%d jf=%d skip=%d",
+                    (double)G.time, (double)G.px, (double)G.py, (double)tf,
+                    G.on_ground, (double)tfp, (double)tbp, (double)G.pvy,
+                    G.pstate, G.jump_frames, G.jump_floor_skip);
+        }
+        /* PC State_PL_Stand and State_Pl_Move OnJumpBtn have no slope or
+         * facing test: they set velocity.y = 6 whenever she is in a grounded
+         * state.  Her ground contact is the 0.010-wide GroundCol under the
+         * centre, not the body box.  Accept that support first, so a slope
+         * can never turn the press into an air jump just because the port's
+         * frame order cleared on_ground first.  The Stage 2 Suberu/slippery
+         * slopes keep their own handling and are not touched here. */
+        if (G.suberu_t <= 0) {
+            float feet = G.py - PL_HH;
+            float foot = player_support_top_at_foot(G.px, feet, 0.20f, 0.18f);
+            if (foot > -10000.0f) {
+                G.py = foot + PL_HH;
+                feet = foot;
+                ground_jump = 1;
+            }
+        }
+        if (ground_jump) {
             G.pvy = JUMP_VEL;
             G.on_ground = 0;
             G.jumps = 1;
             G.jump_frames = 1;
+            G.jump_floor_skip = 1;
+            G.jump_start_y = G.py;
             enemy_se("Jamp_01");
         } else if (G.jumps < 2) {
             /* State_Pl_Jump.OnJumpBtn increments JumpCount.  Walking off a
@@ -8935,10 +9114,31 @@ static void update_player_physics(float dt)
 {
     int was_grounded = G.on_ground;
     float fall_vy = G.pvy;
+    /* The ramp floor-skip covers only the rising part of a ground jump. */
+    if (G.pvy <= 0.0f) G.jump_floor_skip = 0;
     float dx = G.pvx * dt, dy = G.pvy * dt;
     int steps = (int)(fmaxf(fabsf(dx), fabsf(dy)) / 0.035f) + 1;
     for (int i = 0; i < steps; i++) player_move(dx / steps, dy / steps);
-    player_depenetrate_x();
+    /* A takeoff that the body box cannot start (a low ceiling, or a wall at
+     * the feet) must not leave her in the jump/fall pose.  PC keeps Stand
+     * until the ground trigger exits, so restore that state when the press
+     * did not move her off the floor. */
+    if (G.jump_frames > 0 && !G.on_ground && G.pvy <= 0.0f &&
+        fabsf(G.py - G.jump_start_y) < 0.005f) {
+        float feet = G.py - PL_HH;
+        float top = player_support_top_at_foot(G.px, feet, 0.06f, 0.06f);
+        if (top > -10000.0f) {
+            G.py = top + PL_HH;
+            G.pvy = 0.0f;
+            G.on_ground = 1;
+            G.pstate = PS_STAND;
+            G.jump_frames = 0;
+            G.jump_floor_skip = 0;
+            dbg_log("JUMPRESTORE t=%.3f px=%.3f py=%.3f on=%d pvy=%.2f pst=%d",
+                    (double)G.time, (double)G.px, (double)G.py,
+                    G.on_ground, (double)G.pvy, G.pstate);
+        }
+    }
     /* player_move already sub-steps every 0.035 units, so a normal fall can
      * never tunnel.  Only close the sub-cell gap here; the old 0.40 snap-down
      * teleported a jump onto any ledge inside that radius. */
@@ -8992,8 +9192,33 @@ static void update_player_physics(float dt)
      * below the feet; a real fall deeper than 6 cm still continues. */
     if (!G.on_ground && G.pvy <= 0.0f && G.drop_t <= 0.0f)
         settle_player_on_floor(0.06f, 0.02f);
-    /* PC has no body-width ledge catch.  GroundHitColView uses three rays
-     * 0.01 apart, and Rigidbody2D lets the body fall past a ledge face. */
+    /* Ledge catch fallback: if the narrow centre point is over air but the
+     * body is touching a ledge, use that ledge as support.  This is one
+     * global rule for every stage; it does not change the point support used
+     * on slopes or normal landings.  Use the same authored step-up limit as
+     * the grounded path.  Stage 3's hand-block ledges reach about 1.22, so
+     * the old 0.24 catch left those ledges holding the fall pose until a
+     * jump. */
+    if (G.pstate != PS_DAMAGE && !G.on_ground && G.pvy <= 0.0f &&
+        G.drop_t <= 0.0f) {
+        float feet = G.py - PL_HH;
+        float step_up = (G.stage_index == 2) ? STAGE3_LEDGE_STEP : 0.24f;
+        float body_top = player_body_floor_top(feet, step_up, 0.06f);
+        if (body_top > -10000.0f && body_top <= feet + step_up) {
+            /* Stage 3's tall blocks make a dropoff look like a ledge to the
+             * body-width fallback.  If the centre has a lower floor below,
+             * let gravity reach it instead of snapping back to the lip. */
+            float below = (G.stage_index == 2)
+                ? player_support_top_at_foot(G.px, feet, 0.01f, 3.0f)
+                : -10000.0f;
+            if (G.stage_index != 2 || below <= -10000.0f ||
+                below >= body_top - 0.02f) {
+                G.py = body_top + PL_HH;
+                G.pvy = 0.0f;
+                G.on_ground = 1;
+            }
+        }
+    }
     if (G.on_ground) {
         G.jumps = 0;
         G.pvy = 0;
@@ -9460,6 +9685,16 @@ static void update_bullets(float dt)
                     enemy_se("2boss_capture");
                     if (b->owner >= 0 && b->owner < G.nenemies)
                         start_world_capture(b->owner);
+                    if (G.h_active && G.h_world == 1) {
+                        /* start_world_capture already compacted the bullet
+                         * array (it removes every kind-4/5 shot).  Removing
+                         * this bullet again below decremented nbullets to -1;
+                         * the next player shot then wrote bullets[-1] over
+                         * nenemies.  After the escape the boss vanished and
+                         * the room soft-locked.  The capture now owns the
+                         * frame. */
+                        return;
+                    }
                 } else if (G.down) {
                     int owner = (b->owner >= 0 && b->owner < G.nenemies)
                                     ? b->owner : -1;
@@ -9833,17 +10068,28 @@ static void update_enemy(Enemy *e, float dt)
                 e->anim_t = 0;
                 break;
             }
+            if (e->jump_frames < 10) {
+                /* AddForce(40,180) on mass 5: nine updates, because
+                 * _jumpFlame++ happens before the < 10 test.  PC applies the
+                 * force even while the body is still touching the floor. */
+                e->vx += 8.0f * e->dir * dt;
+                e->vy += 36.0f * dt;
+                e->on_ground = 0;
+            }
             if (!e->on_ground) {
-                if (e->jump_frames < 10) {
-                    /* AddForce(40,180) on mass 5: nine updates, because
-                     * _jumpFlame++ happens before the < 10 test. */
-                    e->vx += 8.0f * e->dir * dt;
-                    e->vy += 36.0f * dt;
-                }
                 e->x += e->vx * dt;
                 enemy_gravity(e, dt);
                 if (e->on_ground) e->anim_t = 0;
+            } else if (e->jump_frames > 10 && e->anim_t >= 0.08f) {
+                /* PC State_Enemy2_Jump faces the player while frog_stand is
+                 * showing, after the one-frame jump_3 landing. */
+                e->dir = (G.px < e->x) ? -1 : 1;
             }
+        } else if (!e->on_ground) {
+            /* A hit can knock the standing frog off the floor.  Stand has no
+             * locomotion of its own, so without gravity it hung in the air
+             * and never reached the search check again. */
+            enemy_gravity(e, dt);
         } else if (enemy_player_search_hit(e)) {
             /* State_Enemy2_Stand.OnPlayerSeachStay starts Jump.  Its force is
              * applied after the 0.35 s frog_jump_1 drawing. */
@@ -10163,11 +10409,10 @@ static void update_enemy(Enemy *e, float dt)
         }
         if (!e->on_ground && e->ai_state != 1) {
             e->ai_state = 2;
-            /* User-requested hop: the first ground spider at x-9.150 and
-             * the x74.730 spider use the frog's exact 9-frame force
-             * (AddForce 40*dir, 180 on mass 5), but keep their own walk/fall
-             * art.  phase bit 4 marks this hop so a normal web drop still
-             * falls straight down. */
+            /* User-requested hop: every Stage-2 small spider uses the
+             * frog's exact 9-frame force (AddForce 40*dir, 180 on mass 5),
+             * but keeps its own walk/fall art.  phase bit 4 marks this hop so
+             * a normal web drop still falls straight down. */
             if ((e->phase & 4) && e->jump_frames < 9) {
                 e->vx += 8.0f * (float)e->dir * dt;
                 e->vy += 36.0f * dt;
@@ -10210,9 +10455,8 @@ static void update_enemy(Enemy *e, float dt)
         if (e->wait_frames > 0) e->wait_frames--;
         if (e->atk_wait > 0) e->atk_wait--;
         if (e->wait_frames <= 0 && enemy_player_search_hit(e)) {
-            if (e->variant == 2 && e->atk_wait <= 0) {
-                /* The first ground spider at x-9.150 and the x74.730 spider
-                 * by the second WhiteMon hop at the player on a normal
+            if (e->spider_hop && e->atk_wait <= 0) {
+                /* Every Stage-2 small spider hops at the player on a normal
                  * approach.  Latch facing now; the 9 frog-force frames run in
                  * the airborne branch above. */
                 e->dir = (G.px < e->x) ? -1 : 1;
@@ -10762,6 +11006,13 @@ static int boss3_flash_hits_player(const Enemy *e)
     return poly_overlaps_box(e->x, e->y, flash, bx, pcy, phw, phh);
 }
 
+/* Stage3_UdongePopPoint's authored PopUp interval is 360 frames in Stage 3
+ * and 420 in Boss 3.  The owner asked to halve only the final boss fight. */
+static int fake_popup_interval_frames(void)
+{
+    return (G.stage_index == 5) ? 210 : 360;
+}
+
 static void update_props(float dt, int only_fake_boss)
 {
     for (int i = 0; i < G.nprops; i++) {
@@ -10827,9 +11078,7 @@ static void update_props(float dt, int only_fake_boss)
                                ? &G.enemies[p->target_enemy] : NULL;
                 if (!e || e->dead || !e->active || e->id != 13) {
                     p->phase = 3;
-                    /* Stage3_UdongePopPoint's serialized PopUp間隔 is 360
-                     * frames in Stage 3 and 420 in Boss 3. */
-                    p->t = (G.stage_index == 5 ? 420.0f : 360.0f) / 60.0f;
+                    p->t = (float)fake_popup_interval_frames() / 60.0f;
                 }
             } else if (p->phase == 3) {
                 p->t -= dt;
@@ -12767,6 +13016,108 @@ static void preview_p105_probe(void)
 }
 #endif
 
+#if UDONGE_PREVIEW == 107
+/* Stage 2 slide collision probe.  Start the real SuberuFlame on the first
+ * liquid slope, the WhiteMon bank and the long final slope, then log the
+ * feet and speed.  A caught body holds px while pvx grows; a working slide
+ * crosses the ramp and falls or follows the bank. */
+static void preview_p107_probe(void)
+{
+    static int phase = 0, last = -1;
+    if (phase == 0 && G.time > 2.0f) {
+        phase = 1;
+        G.nenemies = 0;
+        G.h_active = 0;
+        G.down = 0;
+        G.damage_t = 0;
+        G.pstate = PS_STAND;
+        G.px = 64.0f;
+        G.py = -2.42f + PL_HH;
+        G.pvx = 0.0f;
+        G.pvy = 0.0f;
+        G.on_ground = 0;
+        G.suberu_t = 420;
+        G.invuln = 99999;
+        G.hp = 100;
+        G.camx = 65.0f;
+        G.camy = -4.0f;
+        npc_diag("p107 slide1 x64.0");
+    }
+    if (phase == 1 && G.time > 7.0f) {
+        phase = 2;
+        G.px = 67.0f;
+        G.py = -5.82f + PL_HH;
+        G.pvx = 0.0f;
+        G.pvy = 0.0f;
+        G.on_ground = 1;
+        G.suberu_t = 420;
+        G.camx = 68.0f;
+        G.camy = -6.5f;
+        npc_diag("p107 slide2 x67.0");
+    }
+    if (phase == 2 && G.time > 12.0f) {
+        phase = 3;
+        G.px = 79.6f;
+        G.py = -5.14f + PL_HH;
+        G.pvx = 4.0f;
+        G.pvy = 0.0f;
+        G.on_ground = 1;
+        G.suberu_t = 420;
+        G.camx = 81.0f;
+        G.camy = -5.0f;
+        npc_diag("p107 slide3 x79.6");
+    }
+    int frame = (int)(G.time * 60.0f);
+    if (frame != last && frame % 6 == 0) {
+        last = frame;
+        float feet = G.py - PL_HH;
+        float floor = player_floor_top(G.px - PL_HW, G.px + PL_HW,
+                                       feet, 0.04f, 0.60f);
+        float ang = player_ground_slope_rad() * 57.2958f;
+        npc_diag("p107 t=%.2f ph=%d px=%.3f feet=%.3f floor=%.3f "
+                 "pvx=%.2f gnd=%d pst=%d sub=%d ang=%.1f",
+                 (double)G.time, phase, (double)G.px, (double)feet,
+                 (double)floor, (double)G.pvx, G.on_ground, G.pstate,
+                 G.suberu_t, (double)ang);
+    }
+}
+#endif
+
+#if UDONGE_PREVIEW == 108
+/* Owner balance check: log the loaded Stage-2 red slime, the Stage-2 spider
+ * hop flags, and (when the stage is present) the Stage-1 pillar cores or the
+ * Stage-3 boss HP.  Also log the pop interval for the current stage. */
+static void preview_p108_probe(void)
+{
+    static int logged = 0;
+    if (logged || G.time < 1.0f) return;
+    logged = 1;
+    for (int i = 0; i < G.nenemies; i++) {
+        Enemy *e = &G.enemies[i];
+        if (e->id == 9)
+            npc_diag("p108 red x=%.3f hp=%d max=%d", (double)e->x, e->hp,
+                     e->maxhp);
+        else if (e->id == 7)
+            npc_diag("p108 e7 x=%.3f cores=%d hp0=%d hp1=%d max=%d",
+                     (double)e->x, e->core_count, e->core_hp[0], e->core_hp[1],
+                     e->maxhp);
+        else if (e->id == 11)
+            npc_diag("p108 spider x=%.3f variant=%d hop=%d", (double)e->x,
+                     e->variant, e->spider_hop);
+        else if (e->id == 14)
+            npc_diag("p108 boss3 hp=%d max=%d", e->hp, e->maxhp);
+    }
+    for (int i = 0; i < G.nprops; i++) {
+        Prop *p = &G.props[i];
+        if (p->type == 5)
+            npc_diag("p108 pop x=%.3f phase=%d t=%.2f", (double)p->x,
+                     p->phase, (double)p->t);
+    }
+    npc_diag("p108 stage=%d popint=%d", G.stage_index,
+             fake_popup_interval_frames());
+}
+#endif
+
 #if UDONGE_PREVIEW == 100
 /* Check the three liquid patches, the WhiteMon body spot, the dry slope and
  * the egg-pool liquid.  The probe does not set SuberuFlame itself. */
@@ -12869,6 +13220,61 @@ static void preview_p100_probe(void)
         G.camy = -1.0f;
         npc_diag("p100 egg slope x55.0");
     }
+    if (phase == 8 && G.time > 30.0f) {
+        phase = 9;
+        G.px = 65.66f;
+        G.py = -4.8f;
+        G.pvx = G.pvy = 0.0f;
+        G.on_ground = 0;
+        G.suberu_t = 0;
+        G.camx = 65.66f;
+        G.camy = -4.8f;
+        npc_diag("p100 cliff bottom x65.66");
+    }
+    if (phase == 9 && G.time > 33.5f) {
+        phase = 10;
+        G.px = 65.2f;
+        G.py = -3.4f;
+        G.pvx = G.pvy = 0.0f;
+        G.on_ground = 0;
+        G.suberu_t = 0;
+        G.camx = 65.2f;
+        G.camy = -3.4f;
+        npc_diag("p100 lower one-way x65.2");
+    }
+    if (phase == 10 && G.time > 37.0f) {
+        phase = 11;
+        G.px = 65.66f;
+        G.py = -3.4f;
+        G.pvx = G.pvy = 0.0f;
+        G.on_ground = 0;
+        G.suberu_t = 0;
+        G.camx = 65.66f;
+        G.camy = -3.4f;
+        npc_diag("p100 slope end x65.66");
+    }
+    if (phase == 11 && G.time > 40.5f) {
+        phase = 12;
+        G.px = 66.97f;
+        G.py = 3.2f;
+        G.pvx = G.pvy = 0.0f;
+        G.on_ground = 0;
+        G.suberu_t = 0;
+        G.camx = 66.97f;
+        G.camy = 3.2f;
+        npc_diag("p100 upper ledge x66.97");
+    }
+    if (phase == 12 && G.time > 44.0f) {
+        phase = 13;
+        G.px = 70.0f;
+        G.py = -3.6f;
+        G.pvx = G.pvy = 0.0f;
+        G.on_ground = 0;
+        G.suberu_t = 0;
+        G.camx = 70.0f;
+        G.camy = -3.6f;
+        npc_diag("p100 upper one-way x70.0");
+    }
 
     int frame = (int)(G.time * 60.0f);
     if (frame != last && frame % 10 == 0) {
@@ -12877,11 +13283,11 @@ static void preview_p100_probe(void)
         float floor = player_floor_top(G.px - PL_HW, G.px + PL_HW,
                                        feet, 0.04f, 0.60f);
         npc_diag("p100 t=%.2f ph=%d px=%.3f py=%.3f feet=%.3f floor=%.3f "
-                 "pvx=%.2f sub=%d gnd=%d pst=%d trig=%d zone=%d zam=%.2f",
+                 "pvx=%.2f sub=%d gnd=%d pst=%d trig=%d zam=%.2f",
                  (double)G.time, phase, (double)G.px, (double)G.py,
                  (double)feet, (double)floor, (double)G.pvx, G.suberu_t,
                  G.on_ground, G.pstate, stage2_liquid_trigger(),
-                 stage2_suberu_zone(), (double)G.zamen_alpha);
+                 (double)G.zamen_alpha);
     }
 }
 #endif
@@ -12922,9 +13328,10 @@ static void update_play(const Input *in, float dt)
     if (!p78_begin_frame()) return;
 #endif
     G.time += dt;
-    /* The three liquid patches and the egg-pool liquid start SuberuFlame on
-     * ground contact, even without a WhiteMon shot.  The WhiteMon body spots,
-     * the dry slope and the slope above the egg pool do not. */
+    /* The four Stage 2 liquid areas are slippery in the Vita build (owner
+     * request).  This is a deliberate Vita difference: PC starts SuberuFlame
+     * only from WhiteMonBullet/WhiteMonBulletAir.  Re-arm while she stands on
+     * one of the four areas so the slip does not expire there. */
     if (G.on_ground && stage2_liquid_trigger()) G.suberu_t = 420;
     /* One owner for the Suberi material: run its slope/friction step every
      * frame, before the state machine, so attacks, shots and damage keep the
@@ -12935,6 +13342,12 @@ static void update_play(const Input *in, float dt)
 #endif
 #if UDONGE_PREVIEW == 100
     preview_p100_probe();
+#endif
+#if UDONGE_PREVIEW == 108
+    preview_p108_probe();
+#endif
+#if UDONGE_PREVIEW == 107
+    preview_p107_probe();
 #endif
 #if UDONGE_PREVIEW == 102
     preview_p102_probe();
@@ -13188,6 +13601,85 @@ static void update_play(const Input *in, float dt)
         in = &c55;
         (void)last_phase;
         (void)logged_go;
+    }
+#endif
+#if UDONGE_PREVIEW == 109
+    /* Boss 2 escape probe: boot the Stage 2 boss, start its real web capture,
+     * force the escape gauge out, then trace the boss after the escape. */
+    {
+        static int p109_started;
+        if (!p109_started && G.time > 2.0f && !G.h_active) {
+            int best = -1;
+            for (int i = 0; i < G.nenemies; i++) {
+                Enemy *e = &G.enemies[i];
+                if (e->id != 12) continue;
+                e->active = 1;
+                e->dead = 0;
+                if (e->hp <= 0) e->hp = e->maxhp;
+                best = i;
+                break;
+            }
+            if (best >= 0) {
+                Enemy *e = &G.enemies[best];
+                /* Prove the duplicate guard on the running build: append a
+                 * second boss slot, then dedupe it before the capture. */
+                if (G.nenemies < MAX_ENEMIES) {
+                    G.enemies[G.nenemies] = G.enemies[best];
+                    G.enemies[G.nenemies].active = 1;
+                    G.enemies[G.nenemies].dead = 0;
+                    G.enemies[G.nenemies].boss = 1;
+                    G.nenemies++;
+                    int b0 = 0, b1 = 0;
+                    for (int i = 0; i < G.nenemies; i++)
+                        if (G.enemies[i].id == 12 && G.enemies[i].active) b0++;
+                    stage_dedupe_boss12(G.stage_index);
+                    for (int i = 0; i < G.nenemies; i++)
+                        if (G.enemies[i].id == 12 && G.enemies[i].active) b1++;
+                    npc_diag("p109 dedupe before=%d after=%d slots=%d",
+                             b0, b1, G.nenemies);
+                }
+                G.boss_state = 2;
+                G.boss_alive = 1;
+                G.boss_enemy = best;
+                G.hp = G.maxhp;
+                G.down = 1;
+                G.pstate = PS_DOWN;
+                G.pstate_t = 0.0f;
+                G.down_presses = 0;
+                G.invuln = 0;
+                G.damage_t = 0;
+                G.saimin_t = 0;
+                G.px = e->x;
+                G.py = e->y + 1.0f;
+                start_world_capture(best);
+                int bosses = 0;
+                for (int i = 0; i < G.nenemies; i++)
+                    if (G.enemies[i].id == 12 && G.enemies[i].active)
+                        bosses++;
+                npc_diag("p109 start boss=%d bosses=%d active=%d hp=%d pos=%.2f,%.2f h=%d",
+                         best, bosses, e->active, e->hp, (double)e->x, (double)e->y,
+                         G.h_active);
+            } else {
+                npc_diag("p109 no boss");
+            }
+            p109_started = 1;
+        }
+        /* The reported sequence: escape, then shoot the boss once.  Put the
+         * boss at 1 HP so the first post-escape shot is the killing shot and
+         * the death timer/wall can be traced. */
+        static int p109_shot;
+        if (p109_started && !p109_shot && !G.h_active && G.time > 8.0f) {
+            for (int i = 0; i < G.nenemies; i++) {
+                Enemy *e = &G.enemies[i];
+                if (e->id != 12 || !e->active) continue;
+                e->hp = 1;
+                spawn_bullet_ex(e->x, e->y, 0.0f, 0.0f, 1, 20, 0, 0.0f, -1);
+                p109_shot = 1;
+                npc_diag("p109 post-shot boss=%d boss_state=%d hp=%d pos=%.2f,%.2f",
+                         i, G.boss_state, e->hp, (double)e->x, (double)e->y);
+                break;
+            }
+        }
     }
 #endif
 #if UDONGE_PREVIEW == 53
@@ -14747,6 +15239,13 @@ void game_update(const Input *in, float dt)
         return;
     }
     if (G.state == ST_H) {
+#if UDONGE_PREVIEW == 109
+        {
+            static int p109_tick;
+            p109_tick++;
+            if (G.h_active && p109_tick > 120) G.h_presses = G.h_need;
+        }
+#endif
 #if UDONGE_PREVIEW == 60
         {
             static int tick;
@@ -15270,7 +15769,15 @@ static void draw_stage_pass_ex(int foreground, unsigned char alpha_scale,
         for (int j = i; j > 0; j--) {
             Quad *a = &G.stage.quads[order[j - 1]];
             Quad *b = &G.stage.quads[order[j]];
-            if (a->order <= b->order) break;
+            /* level8's hand wall is a background card that must cover the
+             * large Tatie silhouette baked into boss3_room_3.  The pack
+             * stores the two cards in the opposite order, which left the
+             * silhouette fully visible; the reference video shows only the
+             * small slice of it left of the hand.  Keep both below the
+             * player but draw the hand last in the background pass. */
+            int ka = (G.stage_index == 5 && a->w > 20.0f) ? 9999 : a->order;
+            int kb = (G.stage_index == 5 && b->w > 20.0f) ? 9999 : b->order;
+            if (ka <= kb) break;
             int t = order[j - 1]; order[j - 1] = order[j]; order[j] = t;
         }
     }
@@ -15280,8 +15787,11 @@ static void draw_stage_pass_ex(int foreground, unsigned char alpha_scale,
         if (q->tex < 0 || q->tex >= G.stage.ntex) continue;
         if (q->order >= 50000 || q->a == 0) continue;
         int is_fg = quad_is_foreground(q);
-        /* Boss 3's post-boss tunnel cards are tagged 40002 foreground.  PC
-         * draws the tunnel in front of Udonge, so leave both cards there. */
+        /* level8's 20.48-unit hand wall is authored behind the player in
+         * the reference video.  The pack tags it 40002, so the foreground
+         * pass drew it over the player at the boss trigger.  Keep that card
+         * in the background pass. */
+        if (G.stage_index == 5 && q->w > 20.0f) is_fg = 0;
         /* Stage 3's final tunnel has a B_1_2 foreground card at x 63.36..67.20
          * over the same opening as the B_2_2 background card.  The player was
          * therefore drawn between the two tunnel layers.  Put that last card
@@ -15609,7 +16119,13 @@ static const char *enemy_anim_clip(Enemy *e, float *at)
     case 2:
         if (e->ai_state == 3) return "e2/frog_jump_1";
         if (!e->on_ground) return "e2/frog_jump_2";
-        if (e->ai_state == 1 && e->jump_frames > 10) return "e2/frog_jump_3";
+        if (e->ai_state == 1 && e->jump_frames > 10) {
+            /* PC State_Enemy2_Jump plays jump_3 on landing, then shows
+             * frog_stand and faces the player until the 180-frame reset.
+             * e2/frog_jump_3 is one frame at 12.5 fps (0.08 s). */
+            if (e->anim_t < 0.08f) return "e2/frog_jump_3";
+            return "e2/frog_stand";
+        }
         return "e2/frog_stand";
     case 3:
         return e->ai_state == 1 ? "e3/Slime_Blue_attack" : "e3/Slime_Blue_stand";
@@ -16406,15 +16922,19 @@ static float escape_gauge_cx(void)
     return escape_gauge_cx_on_screen(cx);
 }
 
-/* The authored root places the key at the anchor and the 180x28 base
- * LEVER_GACHA_BASE_DY (53.6 px) below it.  Put the whole gauge above its
- * anchor, then keep the key and base inside the view.  Down and saimin use
- * the player's feet as the anchor; captures use their authored GagePositon. */
+/* The authored LevarGachaView root is the key: KeyImage sits at (0,0) and
+ * EscapeGageWaku is LEVER_GACHA_BASE_DY (53.6 px) below it.  GamePhase
+ * anchors that root to the player/enemy screen point, so the key stays at
+ * the anchor and the base hangs below it.  The owner asked for a small
+ * downward nudge from that PC root; drop the whole gauge 12 px, then keep
+ * the base inside the view.  Down and saimin use the player's feet as the
+ * anchor; captures use their authored GagePositon. */
 static float escape_gauge_cy(float anchor_cy)
 {
-    float cy = anchor_cy - (LEVER_GACHA_BASE_DY + 14.0f);
-    if (anchor_cy > VIEW_H - 6.0f)
-        cy -= anchor_cy - (VIEW_H - 6.0f);
+    float cy = anchor_cy + ESCAPE_GAUGE_DROP;
+    float bottom = cy + LEVER_GACHA_BASE_DY + 14.0f;
+    if (bottom > VIEW_H - 6.0f)
+        cy -= bottom - (VIEW_H - 6.0f);
     float top = cy - 33.0f;
     if (top < 6.0f) cy += 6.0f - top;
     return cy;
@@ -20494,6 +21014,76 @@ void game_draw(void)
      * an if that only matched gameplay states, so title and StageClear kept
      * the previous frames: the sliding logo/silhouette left ghost trails. */
     gfx_frame_begin();
+#if UDONGE_PREVIEW == 109
+    /* Boss 2 escape trace, logged from draw so it keeps running after the H. */
+    {
+        static int p109_seen, p109_tick, p109_next;
+        if (G.h_active) p109_seen = 1;
+        if (p109_seen && !G.h_active) {
+            int bi = -1;
+            for (int i = 0; i < G.nenemies; i++)
+                if (G.enemies[i].id == 12) { bi = i; break; }
+            if (bi >= 0) {
+                Enemy *e = &G.enemies[bi];
+                if (p109_tick == p109_next) {
+                    float at = 0.0f;
+                    const char *clip = enemy_anim_clip(e, &at);
+                    int tex = -1, ok = 0;
+                    float aw = 0, ah = 0;
+                    if (clip && clip[0])
+                        ok = enemy_frame(e, clip, at, &tex, &aw, &ah);
+                    float ex = sx_of(e->x), ey = sy_of(e->y);
+                    int on_screen = ex > -240.0f && ex < VIEW_W + 240.0f &&
+                                    ey > -320.0f && ey < VIEW_H + 260.0f;
+                    int bosses = 0, wall = 0;
+                    for (int i = 0; i < G.nenemies; i++)
+                        if (G.enemies[i].id == 12 && G.enemies[i].active)
+                            bosses++;
+                    for (int i = 0; i < G.nprops; i++)
+                        if (G.props[i].type == 8 && G.props[i].active) wall = 1;
+                    npc_diag("p109 t=%.2f bosses=%d wall=%d state=%d boss=%d alive=%d dead_t=%.2f"
+                             " h=%d world=%d hen=%d"
+                             " e[a=%d d=%d hp=%d/%d ai=%d ait=%.2f"
+                             " pos=%.2f,%.2f on=%d dir=%d mv=%d wf=%d]"
+                             " clip=%s ok=%d art=%.2fx%.2f scr=%.1f,%.1f vis=%d"
+                             " p=%.2f,%.2f cam=%.2f,%.2f",
+                             (double)G.time, bosses, wall, G.state, G.boss_state,
+                             G.boss_alive, (double)G.boss_dead_t,
+                             G.h_active, G.h_world, G.h_enemy,
+                             e->active, e->dead, e->hp, e->maxhp,
+                             e->ai_state, (double)e->ai_t, (double)e->x,
+                             (double)e->y, e->on_ground, e->dir,
+                             e->move_phase, e->wait_frames,
+                             clip ? clip : "-", ok, (double)aw, (double)ah,
+                             (double)ex, (double)ey, on_screen,
+                             (double)G.px, (double)G.py,
+                             (double)G.camx, (double)G.camy);
+                    p109_next += (p109_tick < 60) ? 1 :
+                                 (p109_tick < 180) ? 30 : 60;
+                }
+                p109_tick++;
+            } else {
+                if (p109_tick == p109_next) {
+                    int wall = 0;
+                    for (int i = 0; i < G.nprops; i++)
+                        if (G.props[i].type == 8 && G.props[i].active) wall = 1;
+                    npc_diag("p109 lost t=%.2f n=%d loaded=%d state=%d boss=%d"
+                             " alive=%d dead_t=%.2f props=%d wall=%d h=%d",
+                             (double)G.time, G.nenemies, G.loaded, G.state,
+                             G.boss_state, G.boss_alive, (double)G.boss_dead_t,
+                             G.nprops, wall, G.h_active);
+                    for (int s = 0; s < G.nenemies && s < 4; s++)
+                        npc_diag("p109 slot%d id=%d a=%d d=%d hp=%d pos=%.2f,%.2f",
+                                 s, G.enemies[s].id, G.enemies[s].active,
+                                 G.enemies[s].dead, G.enemies[s].hp,
+                                 (double)G.enemies[s].x, (double)G.enemies[s].y);
+                    p109_next += 60;
+                }
+                p109_tick++;
+            }
+        }
+    }
+#endif
 #if UDONGE_PREVIEW == 55 || UDONGE_PREVIEW == 56 || UDONGE_PREVIEW == 57 || UDONGE_PREVIEW == 58 || UDONGE_PREVIEW == 59
     /* Capture-sequence trace, logged from the draw path so it keeps running
      * after update_play() hands over to ST_H / ST_GAMEOVER. */
@@ -20799,6 +21389,7 @@ void game_log_boot(int have_data, int folder_ok)
     UDONGE_PREVIEW == 53 || UDONGE_PREVIEW == 54 || UDONGE_PREVIEW == 55 || \
     UDONGE_PREVIEW == 56 || UDONGE_PREVIEW == 57 || UDONGE_PREVIEW == 58 || \
     UDONGE_PREVIEW == 59 || UDONGE_PREVIEW == 60 || UDONGE_PREVIEW == 78 || \
+    UDONGE_PREVIEW == 109 || \
     UDONGE_PREVIEW == 90 || UDONGE_PREVIEW == 92 || UDONGE_PREVIEW == 94 || \
     UDONGE_PREVIEW == 98 || UDONGE_PREVIEW == 99 || UDONGE_PREVIEW == 100 || \
     UDONGE_PREVIEW == 102)
@@ -20820,6 +21411,7 @@ static int preview_stage_index(void)
         return 1;
     case 57:
     case 99:
+    case 109:
         return 4;
     default:
         return 0;
@@ -20882,7 +21474,7 @@ int game_init(void)
 #elif PREVIEW_STAGE_BOOT
 #if UDONGE_PREVIEW == 90 || UDONGE_PREVIEW == 92 || UDONGE_PREVIEW == 94 || \
     UDONGE_PREVIEW == 98 || UDONGE_PREVIEW == 99 || UDONGE_PREVIEW == 100 || \
-    UDONGE_PREVIEW == 102
+    UDONGE_PREVIEW == 102 || UDONGE_PREVIEW == 109
     /* The load-screen warm-up repaints the state that was current before the
      * stage load.  Without title assets that repaint releases the stage, so
      * enter play first for this Stage-2 probe. */

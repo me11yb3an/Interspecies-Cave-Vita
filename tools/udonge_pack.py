@@ -1691,7 +1691,8 @@ def write_menu_labels(env, ui_dir: str, data_dir: str, emit: bool = True):
         # PC Title.unity root バージョンテキスト: VersonTxtView sets
         # "v" + Application.version (1.03 in globalgamemanagers), TMP
         # PixelMplus12-Regular SDF at 12 px, white, right/bottom aligned.
-        ("v1.03", "version.png", 12.0),
+        # The port label is v1.04 (owner request); the PC bundle stays 1.03.
+        ("v1.04", "version.png", 12.0),
         ("Start", "menu_gamestart.png", 24.0),
         ("End", "menu_end.png", 24.0),
         ("Options", "menu_option.png", 24.0),

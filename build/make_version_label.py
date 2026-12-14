@@ -29,9 +29,10 @@ font, atlas = up.write_menu_labels(env, os.path.join(ROOT, "build", "version_tmp
                                    DATA, emit=False)
 if not font or atlas is None:
     raise SystemExit("PixelMplus TMP font unavailable")
-im = up._render_tmp_label(font, atlas, "v1.03", 12.0)
-# Keep the 3's right column fully opaque.  The 12 px SDF downscale leaves it
-# semi-transparent, which reads as a cut-off 3 on the dark title screen.
+im = up._render_tmp_label(font, atlas, "v1.04", 12.0)
+# Keep the last glyph's right column fully opaque.  The 12 px SDF downscale
+# leaves it semi-transparent, which reads as a cut-off glyph on the dark
+# title screen.
 im = up._solidify_label_right(im, 1)
 # Restore the 1 px right side bearing from the PC text advance.  The text box
 # stays in the corner while the 3 stays a little inside it, as on PC.
