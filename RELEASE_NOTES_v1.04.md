@@ -1,7 +1,8 @@
 # Interspecies Cave — v1.04
 
-This is the build tested on the physical PS Vita at `192.168.0.159`. The
-release VPK's `eboot.bin` is the same `eboot.bin` installed on that Vita.
+This is the v1.04 build tested on the physical PS Vita at `192.168.0.159`
+and the Boss 2 fix build tested on Vita3K. The release VPK is the fixed
+build; install this same VPK on the Vita to match Vita3K exactly.
 
 ## Changes
 
@@ -18,6 +19,8 @@ release VPK's `eboot.bin` is the same `eboot.bin` installed on that Vita.
   not collide with the ramp under it, and a blocked takeoff returns to the
   stand pose. The Stage 2 slippery slopes are unchanged.
 - The Windows converter generates the v1.04 title label.
+- Boss 2 no longer disappears after the web capture escape. The first shot
+  after the escape now kills the boss normally and the room completes.
 - The package version is `01.04`.
 
 ## Files
